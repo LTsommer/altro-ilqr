@@ -1033,7 +1033,7 @@ public:
     OCP_VARIABLES(T, M, N);
     using CostFunc<T, M, N>::horizon;
     ComfortDistanceCostFunc(const CostTermConfig &config)
-        : w_comfort_(config.weights.at(WeightComfortDist)),
+        : CostFunc<T, M, N>(config.weights.at(WeightComfortDist)),
           lb_(config, true, BoundMargin::Comfort),
           rb_(config, false, BoundMargin::Comfort) {
         CostFunc<T, M, N>::SetHorizon(config.steps.size());
@@ -1065,7 +1065,7 @@ public:
         for (const auto *side : {&lb_, &rb_}) {
             double g = 0.0;
             if (side->Evaluate(step, x, u, g) and g > 0.0) {
-                val += 0.5 * w_comfort_ * g * g;
+                val += 0.5 * this->Weight(step) * g * g;
             }
         }
         return true;
@@ -1089,7 +1089,7 @@ public:
             VecX gx;
             VecU gu;
             side->Gradient(step, x, u, gx, gu);
-            lx += w_comfort_ * g * gx;
+            lx += this->Weight(step) * g * gx;
         }
         return true;
     };
@@ -1115,13 +1115,12 @@ public:
             VecX gx;
             VecU gu;
             side->Gradient(step, x, u, gx, gu);
-            lxx += w_comfort_ * gx * gx.transpose();
+            lxx += this->Weight(step) * gx * gx.transpose();
         }
         return true;
     };
 
 private:
-    double w_comfort_;
     LateralOffsetConstraint<T, M, N> lb_;
     LateralOffsetConstraint<T, M, N> rb_;
 };

@@ -97,7 +97,7 @@ bool OffsetCostFunc<T, M, N>::Evaluate(const int step, const State &state, const
         return false;
     }
 
-    val = 0.5 * w_offset_ * (sqr<double>(state(0) - p_ref_[step](0)) + sqr<double>(state(1) - p_ref_[step](1)));
+    val = 0.5 * this->Weight(step) * (sqr<double>(state(0) - p_ref_[step](0)) + sqr<double>(state(1) - p_ref_[step](1)));
     return true;
 }
 
@@ -110,8 +110,8 @@ bool OffsetCostFunc<T, M, N>::Gradient(
         return false;
     }
 
-    lx(0) = w_offset_ * (x(0) - p_ref_[step](0));
-    lx(1) = w_offset_ * (x(1) - p_ref_[step](1));
+    lx(0) = this->Weight(step) * (x(0) - p_ref_[step](0));
+    lx(1) = this->Weight(step) * (x(1) - p_ref_[step](1));
     return true;
 }
 
@@ -129,8 +129,8 @@ bool OffsetCostFunc<T, M, N>::Hessian(const int step,
         return false;
     }
 
-    lxx(0, 0) = w_offset_;
-    lxx(1, 1) = w_offset_;
+    lxx(0, 0) = this->Weight(step);
+    lxx(1, 1) = this->Weight(step);
     return true;
 }
 

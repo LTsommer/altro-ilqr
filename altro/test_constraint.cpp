@@ -109,6 +109,37 @@ bool CheckSafetyBoundaryContract() {
     return true;
 }
 
+bool CheckProjectionStatus() {
+    using Status = altro::ProjectionStatus;
+    using Solver = ALTROSolver<double, 5, 1>;
+    CostTermConfig config{};
+    config.steps = {1.0};
+    config.weights[WeightAcc] = 1.0;
+    auto problem = std::make_unique<OCPInterface<double, 5, 1>>();
+    problem->SetConfig(config);
+    problem->SetModel(std::make_unique<SmoothKappaModel>());
+    problem->SetCostUnion(std::make_unique<CostUnion<double, 5, 1>>(config));
+    problem->AddCostFunc<AccCostFunc<double, 5, 1>>();
+    Solver solver(std::move(problem), config.steps);
+    solver.SetPrintSummary(false);
+    Solver::States x;
+    Solver::Controls u;
+    const auto run = [&]() {
+        return solver.Solve(Solver::State::Zero(), {Solver::Control::Zero()}, x, u);
+    };
+    if (run() != Status::Converged) {
+        return false;
+    }
+    solver.SetProjectionTrigger(0.0);
+    if (run() != Status::Skipped) {
+        return false;
+    }
+    // A check requested without a road must not succeed on stale references.
+    solver.SetProjectionTrigger(0.1);
+    solver.SetUpdateConfig(true);
+    return run() == Status::ReferenceUnavailable;
+}
+
 bool CheckCostUnionAccessor() {
     OCPInterface<double, 5, 1> problem;
     const CostTermConfig config{};
@@ -126,6 +157,9 @@ bool CheckCostUnionAccessor() {
 int main(int argc, char **argv) {
     if (argc == 2) {
         const std::string test_case = argv[1];
+        if (test_case == "projection-status") {
+            return CheckProjectionStatus() ? EXIT_SUCCESS : EXIT_FAILURE;
+        }
         if (test_case == "missing-terminal-boundary") {
             auto config = MakeSafetyConfig();
             config.p_bound.pop_back();

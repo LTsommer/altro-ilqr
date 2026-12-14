@@ -114,7 +114,8 @@ class OffsetCostFunc final : public CostFunc<T, M, N> {
 public:
     OCP_VARIABLES(T, M, N);
     OffsetCostFunc(const CostTermConfig &config)
-        : w_offset_(config.weights.at(WeightIndex::WeightRefOffset)),
+        : CostFunc<T, M, N>(config.weights.at(WeightIndex::WeightRefOffset),
+                             config.ref_factors),
           p_ref_(config.p_ref) {
         CostFunc<T, M, N>::SetHorizon(config.steps.size());
     };
@@ -123,6 +124,7 @@ public:
 
     void UpdateConfig(const CostTermConfig &config) override {
         p_ref_ = config.p_ref;
+        this->factors_ = config.ref_factors;
     }
 
     virtual std::type_index GetTypeIndex() const override {
@@ -152,7 +154,6 @@ public:
                          Eigen::Ref<MatrixLXU> lxu) const override;
 
 private:
-    double w_offset_;
     std::vector<Vector2d> p_ref_;
 };
 

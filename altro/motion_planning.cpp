@@ -2,6 +2,8 @@
 // Created by LTsommer on 2024/6/28.
 //
 #include "motion_planning/mix_model.h"
+#include "motion_planning/adaptive_weight.h"
+#include "scenarios/mp_scenarios.h"
 #include "ilqr_system_declaration.hpp"
 #include "common/math_utils.h"
 #include "cost_function/cost_function.hpp"
@@ -59,13 +61,7 @@ constexpr double kNarrowBrakeDecel = 1.5;
 // m/s^2, comfortable acceleration of the target speed profile
 constexpr double kSpeedProfileAccel = 1.0;
 
-// Test scene: initial speed, and the reference points (about 2 m apart) next to which the
-// passage narrows. The first narrowing starts about 20 m ahead, so there is room to slow down
-// and move sideways before it (it used to start about 8 m ahead at 10 m/s).
-constexpr double kStartSpeed = 8.0; // m/s
-// left boundary moved in by 1.2 m
 constexpr int kNarrowLeftBegin = 10, kNarrowLeftEnd = 13;
-// right boundary moved in by 0.8 m
 constexpr int kNarrowRightBegin = 20, kNarrowRightEnd = 23;
 
 struct Scene {
@@ -79,7 +75,12 @@ struct Scene {
     vector<double> speed_limit_s, speed_limit_v;
 };
 
-Scene BuildScene() {
+Scene BuildScene(const altro::MpScenario &scenario, bool local_weights) {
+    Scene scene;
+    auto &config = scene.config;
+    if (local_weights) {
+        config.jerk_factor = altro::StartJerkFactor(scenario.speed);
+    }
     bool visualize = false;
     vector<double> centerline_x{
             458826.4544207164,  458828.53126436437, 458830.61546950776,
@@ -172,12 +173,13 @@ Scene BuildScene() {
     double cur_y = ry[0];
     double delta_t = 0.2;
     double acc = 0.0;
-    double v0 = kStartSpeed;
+    double v0 = scenario.speed;
     double safe_dist = 1.0;
     vector<double> ref_x, ref_y;
     double half_veh_width = 1.0;
     double max_safe_buffer = 0.3;
     double min_safe_buffer = 0.1;
+    constexpr double kObstacleComfortBuffer = 0.4; // m beyond the vehicle radius
     vector<double> lb_x, lb_y, rb_x, rb_y;
     vector<double> left_safe_dist, right_safe_dist;
     vector<double> left_comfort_dist, right_comfort_dist;
@@ -214,11 +216,11 @@ Scene BuildScene() {
         double s_front = std::max(frenet_pt.x() - buffer_dis, 0.0);
         double s_back = std::min(frenet_pt.x() + buffer_dis, fcs->GetSlength());
         const double left_offset = i >= kNarrowLeftBegin && i <= kNarrowLeftEnd
-                                           ? lane_width - 1.2
-                                           : lane_width;
+                                           ? lane_width - scenario.left_inset
+                                           : lane_width - (i >= 35 ? scenario.tail_left_inset : 0.0);
         const double right_offset =
                 i >= kNarrowRightBegin && i <= kNarrowRightEnd
-                        ? -lane_width + 0.8
+                        ? -lane_width + scenario.right_inset
                         : -lane_width;
         boundary_samples.push_back({s_front, left_offset, right_offset});
         bound_s.emplace_back(s_front);
@@ -243,10 +245,24 @@ Scene BuildScene() {
         // gives way where the passage is narrow.
         left_safe_dist.emplace_back(half_veh_width + min_safe_buffer);
         right_safe_dist.emplace_back(half_veh_width + min_safe_buffer);
-        left_comfort_dist.emplace_back(half_veh_width + max_safe_buffer);
-        right_comfort_dist.emplace_back(half_veh_width + max_safe_buffer);
+        // In this scene only inset samples generate a roadside obstacle.
+        // Ordinary boundaries carry no permission to expand the corridor.
+        left_comfort_dist.emplace_back(
+                half_veh_width + (local_weights && left_offset < lane_width
+                                          ? kObstacleComfortBuffer : max_safe_buffer));
+        right_comfort_dist.emplace_back(
+                half_veh_width + (local_weights && right_offset > -lane_width
+                                          ? kObstacleComfortBuffer : max_safe_buffer));
+        // Select the closest comfortable center to zero. If both preferred
+        // margins cannot fit, share their shortfall between the two sides.
+        const double lo = right_offset + right_comfort_dist.back();
+        const double hi = left_offset - left_comfort_dist.back();
+        config.bound_target_l.push_back(lo <= hi ? std::clamp(0.0, lo, hi) : 0.5 * (lo + hi));
         const double free_width = bound_points[0].y() - bound_points[2].y() -
                                   2.0 * (half_veh_width + min_safe_buffer);
+        if (local_weights) {
+            config.bound_factors.push_back(altro::RoadWeights(free_width, k));
+        }
         speed_limit_s.emplace_back(frenet_pt.x());
         speed_limit_v.emplace_back(kNarrowSpeedBase +
                                    kNarrowSpeedGain *
@@ -312,7 +328,7 @@ Scene BuildScene() {
     // comfortable deceleration, v^2 = v0^2 - 2 * a * (s - s0), so the constraint stays feasible.
     for (int i = 0; i < static_cast<int>(speed_limit_s.size()); ++i) {
         const double v_reach_sq =
-                sqr(kStartSpeed) -
+                sqr(scenario.speed) -
                 2.0 * kNarrowBrakeDecel *
                         std::max(0.0, speed_limit_s[i] - speed_limit_s.front());
         speed_limit_v[i] = std::max(speed_limit_v[i],
@@ -333,7 +349,7 @@ Scene BuildScene() {
                                    std::sqrt(sqr(envelope[i + 1]) +
                                              2.0 * kNarrowBrakeDecel * ds_i));
         }
-        double v_cur = kStartSpeed;
+        double v_cur = scenario.speed;
         double s_cur = speed_limit_s.front();
         for (int t = 0; t < static_cast<int>(target_speed.size()); ++t) {
             target_speed[t] = v_cur;
@@ -352,13 +368,15 @@ Scene BuildScene() {
             s_cur += 0.5 * (v_cur + v_next) * dt[t];
             v_cur = v_next;
         }
+        config.goal_s = std::min(s_cur, fcs->GetSlength());
+        config.s = speed_limit_s;
+        config.s.back() = s_old;
+        config.terminal_l = config.bound_target_l.back();
     }
 
     const auto size = velocity.size();
     vector<BoundType> l_bound(size, BoundType::Others);
     vector<BoundType> r_bound(size, BoundType::Others);
-    Scene scene;
-    auto &config = scene.config;
     config.velocity = std::move(target_speed);
     config.acceleration = std::move(acceleration);
     config.yaw = std::move(yaw);
@@ -379,6 +397,10 @@ Scene BuildScene() {
     config.bound_segments = config.p_bound;
     config.bound_left_safe_dist = left_safe_dist;
     config.bound_right_safe_dist = right_safe_dist;
+    if (local_weights) {
+        config.bound_left_comfort_dist = left_comfort_dist;
+        config.bound_right_comfort_dist = right_comfort_dist;
+    }
     config.left_comfort_dist = std::move(left_comfort_dist);
     config.right_comfort_dist = std::move(right_comfort_dist);
     config.left_safe_dist = std::move(left_safe_dist);
@@ -390,7 +412,7 @@ Scene BuildScene() {
     scene.geometry = altro::BuildPathSceneGeometry(
             *fcs, lane_width, half_veh_width, boundary_samples);
     scene.fcs = std::move(fcs);
-    scene.start = {Vec2d(rx.front(), ry.front()), kappa_, kStartSpeed};
+    scene.start = {Vec2d(rx.front(), ry.front()), kappa_, scenario.speed};
     scene.ref_vel_min = vel_min;
     scene.ref_vel_max = vel_max;
     scene.ref_lat_acc = acc_max;
@@ -568,13 +590,31 @@ void ExportResults(const std::string &output_dir,
 } // namespace
 
 int main(int argc, char **argv) {
-    auto options = ParseSolverCli(argc, argv, ALTRO_DEFAULT_CONFIG);
+    auto options = ParseSolverCli(argc, argv, ALTRO_DEFAULT_CONFIG,
+                                  altro::ProblemKind::MotionPlanning);
     if (!options) {
         return 1;
     }
     options->solver.update_config = true;
     // 1. Build scene data and constraint boundaries.
-    auto scene = BuildScene();
+    if (options->scenario == "list") {
+        for (const auto &item : altro::kMpScenarios) {
+            std::cout << item.name << '\n';
+        }
+        return 0;
+    }
+    const auto scenario = std::find_if(
+            std::begin(altro::kMpScenarios), std::end(altro::kMpScenarios),
+            [&](const auto &s) { return s.name == options->scenario; });
+    if (scenario == std::end(altro::kMpScenarios)) {
+        std::cerr << "Unknown mp scenario: " << options->scenario << '\n';
+        return 1;
+    }
+    auto scene = BuildScene(*scenario, options->weights != "fixed");
+
+    if (options->weights == "adaptive") {
+        scene.config.initial_cost_limit = altro::kMpInitialCostLimit;
+    }
 
     // 2. Build the solver and initial trajectory.
     State x0;
@@ -594,7 +634,93 @@ int main(int argc, char **argv) {
     // 3. Solve with the configured solver and initial trajectory.
     Model::States x_res_seq;
     Controls u_res_seq;
+    if (options->active_set == "predictive") {
+        solver->UsePredictiveActiveSet();
+    } else {
+        solver->SetActiveTolerance(options->active_set == "0.05" ? 0.05 : 0.001);
+    }
+    if (options->solver.print_summary) {
+        std::ofstream out(options->output_dir + "/mp_initial.csv");
+        out << std::setprecision(std::numeric_limits<double>::max_digits10);
+        out << "x,y,theta,kappa,v,a,jerk,dkappa\n";
+        for (size_t t = 0; t < u0.size(); ++t) {
+            for (int i = 0; i < x0.size(); ++i) {
+                if (t == 0) {
+                    out << x0(i);
+                }
+                out << ',';
+            }
+            out << u0[t](mJerk) << ',' << u0[t](mDotKappa) << '\n';
+        }
+    }
+    solver->SetCostReport(options->solver.print_summary);
     const auto projection_status = solver->Solve(x0, u0, x_res_seq, u_res_seq);
+
+    // Rechecked geometry uses the final positions. Term weights below are
+    // from the last solve, before the independent reference check.
+    if (options->solver.print_summary) {
+        const auto &matched = solver->Costs().GetConfig();
+        const LateralOffsetConstraint<double, 6, 2> left(matched, true);
+        const LateralOffsetConstraint<double, 6, 2> right(matched, false);
+        std::vector<double> heading_error, left_slack, right_slack;
+        double speed_error = 0.0;
+        double max_heading_error = 0.0;
+        for (size_t t = 0; t < x_res_seq.size(); ++t) {
+            speed_error += sqr(x_res_seq[t][mVel] - scene.config.velocity[t]);
+            const double angle = AngleDifference(x_res_seq[t][mTheta], matched.yaw[t]);
+            max_heading_error = std::max(max_heading_error, std::abs(angle));
+            heading_error.push_back(angle);
+            double l = 0.0, r = 0.0;
+            if (!left.Evaluate(t, x_res_seq[t], Model::Control::Zero(), l) ||
+                !right.Evaluate(t, x_res_seq[t], Model::Control::Zero(), r)) {
+                std::cerr << "Missing boundary at state " << t << "\n";
+                return 1;
+            }
+            left_slack.push_back(-l);
+            right_slack.push_back(-r);
+        }
+        if (solver->ReferenceMatched()) {
+            std::vector<double> lateral;
+            for (size_t t = 0; t < x_res_seq.size(); ++t) {
+                const Vector2d normal(-std::sin(matched.yaw[t]), std::cos(matched.yaw[t]));
+                lateral.push_back(normal.dot(x_res_seq[t].head<2>() - matched.p_ref[t]));
+            }
+            WriteCsv(options->output_dir + "/mp_diagnostics.csv",
+                     {{"t", scene.time}, {"s", matched.s}, {"l", lateral},
+                      {"target_v", matched.velocity}});
+            std::cout << "Target station (m) : " << matched.goal_s << "\n"
+                      << "Corridor target (m) : " << matched.terminal_l << "\n";
+            WriteCsv(options->output_dir + "/mp_recheck.csv",
+                     {{"t", scene.time}, {"heading_error_rad", heading_error},
+                      {"left_slack_m", left_slack}, {"right_slack_m", right_slack}});
+        } else {
+            max_heading_error = std::numeric_limits<double>::quiet_NaN();
+        }
+        std::cout << "Peak heading error (rad) : " << max_heading_error << "\n";
+        std::cout << "Target speed RMSE : "
+                  << std::sqrt(speed_error / x_res_seq.size()) << "\n";
+        std::vector<CsvColumn> columns{{"t", scene.time}};
+        for (const auto &term : solver->Costs().GetCostTerms()) {
+            // Includes initial rollout, polishing and final cost reporting,
+            // but not the evaluations used to export the weights below.
+            if (const auto *heading = dynamic_cast<const HeadingCostFunc *>(term.get())) {
+                std::cout << "Heading searches : " << heading->Searches() << "\n"
+                          << "Heading segment checks : " << heading->SegmentChecks() << "\n"
+                          << "Heading cache hits : " << heading->CacheHits() << "\n";
+            }
+            std::vector<double> weights;
+            for (size_t t = 0; t < x_res_seq.size(); ++t) {
+                double value = 0.0;
+                const auto u = t < u_res_seq.size() ? u_res_seq[t]
+                                                     : Model::Control::Zero();
+                if (term->Evaluate(t, x_res_seq[t], u, value)) {
+                    weights.push_back(term->Weight(t));
+                }
+            }
+            columns.emplace_back(term->GetName(), std::move(weights));
+        }
+        WriteCsv(options->output_dir + "/mp_weights.csv", columns);
+    }
 
     // 4. Validate the solved path against the scene geometry.
     vector<Vec2d> path;
@@ -609,7 +735,7 @@ int main(int argc, char **argv) {
 
     // 5. Export the results for plotting.
     const bool projection_incomplete =
-            altro::ProjectionIncomplete(projection_status);
+            projection_status != altro::ProjectionStatus::Converged;
     ExportResults(options->output_dir,
                   scene,
                   x_res_seq,

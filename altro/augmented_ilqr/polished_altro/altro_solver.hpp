@@ -7,9 +7,10 @@
 
 #include "augmented_ilqr/alilqr_solver.h"
 #include "augmented_ilqr/cost_calc.h"
-#include "augmented_ilqr/polished_altro/projection_solver.h"
+#include "augmented_ilqr/polished_altro/projection_active_set.h"
 #include "clock.hpp"
 #include <iostream>
+#include <numeric>
 #include <algorithm>
 #include <cassert>
 #include <string_view>
@@ -23,6 +24,9 @@ enum class ProjectionStatus {
     BackendFailed,
     NoImprovingStep,
     Stalled,
+    UnstableWorkingSet,
+    ReferenceMismatch,
+    ReferenceUnavailable,
     IterationLimit,
 };
 
@@ -42,6 +46,12 @@ inline constexpr std::string_view ProjectionStatusName(
             return "backend failed";
         case ProjectionStatus::NoImprovingStep:
             return "no improving step";
+        case ProjectionStatus::ReferenceMismatch:
+            return "reference mismatch";
+        case ProjectionStatus::ReferenceUnavailable:
+            return "reference unavailable";
+        case ProjectionStatus::UnstableWorkingSet:
+            return "unstable working set";
         case ProjectionStatus::Stalled:
             return "stalled";
         case ProjectionStatus::IterationLimit:
@@ -94,6 +104,7 @@ public:
                                   Controls &u_res_seq) {
         StopWatch timer;
         timer.start();
+        working_set_ = {};
         States alilqr_x;
         Controls alilqr_u;
         solver_->Solve(x0, u0, alilqr_x, alilqr_u);
@@ -104,9 +115,7 @@ public:
         // onto the linearized constraints can change it a lot and raise the cost, so it only
         // runs once AL-iLQR is close.
         const bool project = alilqr_violation < projection_trigger_;
-        const auto projection =
-                project ? ProjectTrajectory(alilqr_x, alilqr_u)
-                        : ProjectionResult{altro::ProjectionStatus::Skipped, 0};
+        const auto projection = Polish(alilqr_x, alilqr_u, project);
         const double proj_ms = proj_timer.elapsed_microseconds() / 1.0e3;
         x_res_seq = alilqr_x;
         u_res_seq = alilqr_u;
@@ -121,7 +130,21 @@ public:
                      proj_ms,
                      dyn_residual,
                      total_ms);
+        if (report_costs_) {
+            PrintSoftCosts(x_res_seq, u_res_seq);
+        }
         return projection.status;
+    }
+
+    void SetCostReport(bool enabled) {
+        report_costs_ = enabled;
+        solver_->CollectInitialCosts(enabled);
+    }
+
+    bool ReferenceMatched() const { return check_.matched; }
+
+    const CostUnionType &Costs() const {
+        return solver_->Problem().GetCostUnion();
     }
 
     void SetVerbose(const bool verbose) { solver_->SetVerbose(verbose); }
@@ -130,7 +153,12 @@ public:
 
     // During polishing, satisfied constraints whose first-order distance to the boundary
     // (g / |grad g|, in z-space) is below this value are held in place.
-    void SetActiveTolerance(const double dist) { active_dist_ = dist; }
+    void SetActiveTolerance(double dist) {
+        predictive_ = false;
+        active_dist_ = dist;
+    }
+
+    void UsePredictiveActiveSet() { predictive_ = true; }
 
     // Polishing runs only when the AL-iLQR violation is below this value.
     void SetProjectionTrigger(const double violation) {
@@ -143,6 +171,7 @@ public:
 
     void SetUpdateConfig(const bool update) {
         solver_->SetUpdateConfig(update);
+        check_reference_ = update;
     }
 
     MatrixXd CalcAllViolations(States &x,
@@ -224,81 +253,83 @@ private:
     // relative decrease per step
     constexpr static double kMinProjectionProgress = 1.0e-3;
 
-    // Per-step blocks of the cost Hessian (cost terms only, no AL terms), scaled to a mean
-    // diagonal of 1. The projection does not depend on a constant scale of H, but the
-    // regularization and damping do: with raw cost weights (H ~ 1e5..1e7) a fixed damping would
-    // dominate and the steps would barely reduce the violation.
-    struct StageHessian {
-        MatrixLXX xx;
-        MatrixLUU uu;
-        MatrixLXU xu;
-    };
+    using StageQuadratic = altro::StageQuadratic<T, M, N>;
 
-    std::vector<StageHessian> BuildCostHessian(const States &x,
-                                               const Controls &u) const {
+    // The metric is the soft Hessian scaled to unit mean diagonal before
+    // regularization. The linear term comes only from the active rows.
+    std::vector<StageQuadratic> BuildCostHessian(const States &x,
+                                                const Controls &u) const {
         const auto &cost_union = solver_->Problem().GetCostUnionPtr();
-        std::vector<StageHessian> h(steps_num_ + 1);
+        std::vector<StageQuadratic> h(steps_num_ + 1);
         double diag_sum = 0.0;
         for (int t = 0; t <= steps_num_; ++t) {
             const Control u_t = t < steps_num_ ? u[t] : Control::Zero();
-            h[t].xx.setZero();
-            h[t].uu.setZero();
-            h[t].xu.setZero();
+            h[t].Qxx.setZero();
+            h[t].Quu.setZero();
+            h[t].Qux.setZero();
+            h[t].qx.setZero();
+            h[t].qu.setZero();
             for (const auto &ct : cost_union->GetCostTerms()) {
                 MatrixLXX cur_lxx = MatrixLXX::Zero();
                 MatrixLUU cur_luu = MatrixLUU::Zero();
                 MatrixLXU cur_lxu = MatrixLXU::Zero();
                 if (ct->Hessian(t, x[t], u_t, cur_lxx, cur_luu, cur_lxu)) {
-                    h[t].xx += cur_lxx;
-                    h[t].uu += cur_luu;
-                    h[t].xu += cur_lxu;
+                    h[t].Qxx += cur_lxx;
+                    h[t].Quu += cur_luu;
+                    h[t].Qux += cur_lxu.transpose();
                 }
             }
             if (t >= 1) {
-                diag_sum += h[t].xx.diagonal().cwiseAbs().sum(); // x_0 is fixed
+                diag_sum += h[t].Qxx.diagonal().cwiseAbs().sum(); // x_0 is fixed
             }
             if (t < steps_num_) {
-                diag_sum += h[t].uu.diagonal().cwiseAbs().sum();
+                diag_sum += h[t].Quu.diagonal().cwiseAbs().sum();
             }
         }
         const double scale = std::max(
                 diag_sum / (steps_num_ * static_cast<double>(M + N)), 1e-12);
         for (auto &b : h) {
-            b.xx = b.xx / scale + kHessianReg * MatrixLXX::Identity();
-            b.uu = b.uu / scale + kHessianReg * MatrixLUU::Identity();
-            b.xu /= scale;
+            b.Qxx = b.Qxx / scale + kHessianReg * MatrixLXX::Identity();
+            b.Quu = b.Quu / scale + kHessianReg * MatrixLUU::Identity();
+            b.Qux /= scale;
         }
         return h;
     }
 
-    // One linearized constraint row: residual + gx^T dx_t + gu^T du_t = 0.
-    // distance = g / |grad g| is the first-order signed distance to the boundary in z-space
-    // (> 0 means violated). It is only used to pick the active set, so the choice does not
-    // depend on each constraint's units; the row itself stays in the constraint's own units,
-    // matching the violation measure used by the line search.
-    struct ActiveRow {
-        int t;
-        double residual;
-        double distance;
-        VecX gx;
-        VecU gu;
-    };
+    using ActiveRow = altro::ProjectionRow<T, M, N>;
 
     // Largest violation of the original (hinge) constraints: |c| for equalities, max(c, 0)
     // for inequalities. This is what the solver reports and what the line search compares.
-    double MaxConstraintViolation(const States &x, const Controls &u) const {
+    double MaxConstraintViolation(const States &x, const Controls &u,
+                                  bool record = false) {
         auto &cost_union = solver_->Problem().GetCostUnionPtr();
         double v = 0.0;
+        if (record) {
+            check_.worst = "none";
+            check_.stage = -1;
+        }
+        auto count = [&](double g, const auto &constraint, int t) {
+            if (!std::isfinite(g)) {
+                g = std::numeric_limits<double>::infinity();
+            }
+            if (g > v) {
+                v = g;
+                if (record) {
+                    check_.worst = constraint->GetName();
+                    check_.stage = t;
+                }
+            }
+        };
         for (int t = 0; t <= steps_num_; ++t) {
             const Control u_t = t < steps_num_ ? u[t] : Control::Zero();
             for (auto &c : cost_union->GetEqConstraints()) {
                 if (c->Evaluate(t, x[t], u_t)) {
-                    v = std::max(v, std::fabs(c->ConsVal()));
+                    count(std::fabs(c->ConsVal()), c, t);
                 }
             }
             for (auto &c : cost_union->GetIneqConstraints()) {
                 if (c->Evaluate(t, x[t], u_t)) {
-                    v = std::max(v, c->ConsVal());
+                    count(c->ConsVal(), c, t);
                 }
             }
         }
@@ -319,28 +350,16 @@ private:
         return v;
     }
 
-    // Active set:
-    //  - equalities: always;
-    //  - violated inequalities (raw sub-constraint g > tol, or the hinge value c > tol when
-    //    a constraint does not expose sub-constraints): residual g, i.e. pull back onto the boundary;
-    //  - satisfied inequalities within active_dist_ of the boundary (distance g / |grad g|):
-    //    residual 0, i.e. do not move them to first order, so that fixing one constraint
-    //    does not push a neighbouring one out.
+    // Keep feasible rows as candidates only for predictive selection.
     std::vector<ActiveRow> CollectActiveRows(const States &x,
                                              const Controls &u) const {
         auto &cost_union = solver_->Problem().GetCostUnionPtr();
         std::vector<ActiveRow> rows;
-        // Typically a few active rows per step; one growth step at most in the common case.
-        rows.reserve(4 * (steps_num_ + 1));
-        auto make_row = [](int t,
-                           double g,
-                           const VecX &gx,
-                           const VecU &gu,
-                           double residual) {
-            const double norm = std::max(
-                    std::sqrt(gx.squaredNorm() + gu.squaredNorm()), 1e-12);
-            return ActiveRow{t, residual, g / norm, gx, gu};
-        };
+        const size_t per_stage = predictive_
+                ? 2 * cost_union->GetImmutableIneqConstraints().size() +
+                  cost_union->GetImmutableEqConstraints().size()
+                : 4;
+        rows.reserve(per_stage * (steps_num_ + 1));
         RawConstraintRows<T, M, N> raw;
         for (int t = 0; t <= steps_num_; ++t) {
             const Control u_t = t < steps_num_ ? u[t] : Control::Zero();
@@ -349,11 +368,8 @@ private:
                     continue;
                 }
                 c->Gradient(t, x[t], u_t);
-                rows.push_back(make_row(t,
-                                        c->ConsVal(),
-                                        c->GradientX(),
-                                        c->GradientU(),
-                                        c->ConsVal()));
+                rows.push_back({t, c->ConsVal(), c->GradientX(),
+                                c->GradientU(), false});
             }
             for (auto &c : cost_union->GetIneqConstraints()) {
                 if (!c->Evaluate(t, x[t], u_t)) {
@@ -362,50 +378,24 @@ private:
                 raw.clear();
                 if (c->RawConstraints(t, x[t], u_t, raw)) {
                     for (const auto &r : raw) {
-                        ActiveRow row = make_row(
-                                t, r.g, r.gx, r.gu, std::max(r.g, 0.0));
-                        if (r.g > kTol or row.distance > -active_dist_) {
-                            rows.push_back(std::move(row));
+                        if (predictive_) {
+                            rows.push_back({t, r.g, r.gx, r.gu, r.g <= 0.0});
+                            continue;
+                        }
+                        const double norm = std::max(
+                                std::sqrt(r.gx.squaredNorm() + r.gu.squaredNorm()), 1e-12);
+                        if (r.g > kTol || r.g / norm > -active_dist_) {
+                            rows.push_back({t, std::max(r.g, 0.0), r.gx, r.gu, false});
                         }
                     }
                 } else if (c->ConsVal() > kTol) {
                     c->Gradient(t, x[t], u_t);
-                    rows.push_back(make_row(t,
-                                            c->ConsVal(),
-                                            c->GradientX(),
-                                            c->GradientU(),
-                                            c->ConsVal()));
+                    rows.push_back({t, c->ConsVal(), c->GradientX(),
+                                    c->GradientU(), false});
                 }
             }
         }
         return rows;
-    }
-
-    using StageQuadratic = altro::StageQuadratic<T, M, N>;
-
-    // Cost Hessian plus the 1/delta penalty of the active rows, per step.
-    std::vector<StageQuadratic> BuildStageQuadratics(
-            const std::vector<StageHessian> &h,
-            const std::vector<ActiveRow> &rows,
-            const double delta) const {
-        std::vector<StageQuadratic> q(steps_num_ + 1);
-        for (int t = 0; t <= steps_num_; ++t) {
-            q[t].Qxx = h[t].xx;
-            q[t].Quu = h[t].uu;
-            q[t].Qux = h[t].xu.transpose();
-            q[t].qx.setZero();
-            q[t].qu.setZero();
-        }
-        const double w = 1.0 / delta;
-        for (const auto &r : rows) {
-            auto &s = q[r.t];
-            s.Qxx += w * r.gx * r.gx.transpose();
-            s.Quu += w * r.gu * r.gu.transpose();
-            s.Qux += w * r.gu * r.gx.transpose();
-            s.qx += w * r.residual * r.gx;
-            s.qu += w * r.residual * r.gu;
-        }
-        return q;
     }
 
     // Applies the step by a nonlinear rollout from x_0, optionally with feedback gains. Returns
@@ -442,7 +432,63 @@ private:
         int accepted_steps;
     };
 
-    ProjectionResult ProjectTrajectory(States &x, Controls &u) const {
+    struct ReferenceCheck {
+        int corrections = 0;
+        double frozen = 0.0;
+        double first_fresh = std::numeric_limits<double>::quiet_NaN();
+        double fresh = std::numeric_limits<double>::quiet_NaN();
+        std::string worst;
+        int stage = -1;
+        bool matched = false;
+    } check_;
+
+    ProjectionResult Polish(States &x, Controls &u, bool project) {
+        using Status = altro::ProjectionStatus;
+        check_ = {};
+        auto &costs = *solver_->Problem().GetCostUnionPtr();
+        int used = 0;
+        double previous = std::numeric_limits<double>::infinity();
+        for (;;) {
+            const auto result = project
+                    ? ProjectTrajectory(x, u, kMaxProjectionIter - used)
+                    : ProjectionResult{Status::Skipped, 0};
+            used += result.accepted_steps;
+            if (!check_reference_) {
+                return {result.status, used};
+            }
+            check_.frozen = MaxConstraintViolation(x, u);
+            check_.matched = costs.MatchConstraints(x);
+            if (!check_.matched) {
+                check_.fresh = std::numeric_limits<double>::quiet_NaN();
+                check_.worst = "unavailable";
+                check_.stage = -1;
+                return {result.status == Status::Converged
+                                ? Status::ReferenceUnavailable : result.status, used};
+            }
+            check_.fresh = MaxConstraintViolation(x, u, true);
+            if (check_.corrections == 0) {
+                check_.first_fresh = check_.fresh;
+            }
+            if (solver_->Verbose()) {
+                std::cout << "Projection after rematch " << check_.corrections
+                          << ": " << check_.frozen << " -> " << check_.fresh
+                          << " " << check_.worst << " " << check_.stage << "\n";
+            }
+            if (result.status != Status::Converged || check_.fresh < kTol) {
+                return {result.status, used};
+            }
+            // A new reference starts a new linearization, never a new budget.
+            if (used >= kMaxProjectionIter || !(check_.fresh < previous) ||
+                (check_.corrections > 0 && result.accepted_steps == 0)) {
+                return {Status::ReferenceMismatch, used};
+            }
+            previous = check_.fresh;
+            ++check_.corrections;
+            costs.RefreshCostReferences();
+        }
+    }
+
+    ProjectionResult ProjectTrajectory(States &x, Controls &u, int budget) {
         using altro::ProjectionStatus;
         // Start from a dynamically consistent trajectory (AL-iLQR already gives one; this only
         // removes round-off) so both methods can use zero dynamics residuals.
@@ -457,7 +503,7 @@ private:
             (void)rollout_ok;
             x = std::move(x_r);
         }
-        const std::vector<StageHessian> h = BuildCostHessian(x, u);
+        const std::vector<StageQuadratic> h = BuildCostHessian(x, u);
         double delta = kDampingInit;
         int accepted_steps = 0;
         double v_prev = std::numeric_limits<double>::infinity();
@@ -465,7 +511,7 @@ private:
         std::vector<altro::LinearDynamics<T, M, N>> dynamics;
         dynamics.reserve(steps_num_);
 
-        for (int iter = 0; iter < kMaxProjectionIter; ++iter) {
+        for (int iter = 0; iter < budget; ++iter) {
             const double v = MaxConstraintViolation(x, u);
             if (solver_->Verbose()) {
                 std::cout << "ALTRO projection iter " << iter
@@ -493,13 +539,21 @@ private:
             }
             bool accepted = false;
             bool backend_solved = false;
+            bool unstable = false;
             for (int tries = 0; tries < kMaxDampingTries and !accepted;
                  ++tries) {
                 altro::ProjectionStep<T, M, N> step;
-                if (altro::SolveProjection(projection_method_,
-                                           dynamics,
-                                           BuildStageQuadratics(h, rows, delta),
-                                           step)) {
+                const auto before = working_set_;
+                const auto direction = altro::SolveWorkingSet(
+                        projection_method_, dynamics, h, rows, delta, step, working_set_);
+                if (predictive_ && solver_->Verbose()) {
+                    std::cout << "Working set: mandatory=" << working_set_.mandatory
+                              << " added=" << working_set_.added - before.added
+                              << " released=" << working_set_.released - before.released
+                              << " resolves=" << working_set_.resolves - before.resolves << "\n";
+                }
+                unstable |= direction == altro::DirectionStatus::Unstable;
+                if (direction == altro::DirectionStatus::Solved) {
                     backend_solved = true;
                     // Backtracking on the max constraint violation.
                     double alpha = 1.0;
@@ -526,12 +580,15 @@ private:
                 } else if (solver_->Verbose()) {
                     std::cout << "ALTRO projection: "
                          << altro::ProjectionMethodName(projection_method_)
-                         << " failed to solve at damping " << delta << "\n";
+                         << " failed to find a stable direction at damping " << delta << "\n";
                 }
                 delta = accepted ? std::max(delta / 10.0, kDampingMin)
                                  : delta * 100.0;
             }
             if (!accepted) {
+                if (!backend_solved && unstable) {
+                    return {ProjectionStatus::UnstableWorkingSet, accepted_steps};
+                }
                 return {backend_solved ? ProjectionStatus::NoImprovingStep
                                        : ProjectionStatus::BackendFailed,
                         accepted_steps};
@@ -543,6 +600,25 @@ private:
                         ? ProjectionStatus::Converged
                         : ProjectionStatus::IterationLimit,
                 accepted_steps};
+    }
+
+    void PrintSoftCosts(const States &x, const Controls &u) const {
+        // Keep the reference used by polishing. Do not re-anchor for reporting.
+        const auto &costs = solver_->Problem().GetCostUnion();
+        const auto &initial = solver_->InitialCosts();
+        const auto final = costs.SoftCosts(x, u);
+        const double total = std::accumulate(final.begin(), final.end(), 0.0);
+        std::cout << "Soft costs (excluding AL)\nTerm\tInitial (raw)\tScale\tFinal\tFinal %\n";
+        for (size_t i = 0; i < final.size(); ++i) {
+            std::cout << costs.GetCostTerms()[i]->GetName() << '\t'
+                      << initial[i] << '\t'
+                      << costs.GetCostTerms()[i]->InitialScale() << '\t'
+                      << final[i] << '\t'
+                      << (total > 0.0 ? 100.0 * final[i] / total : 0.0) << '\n';
+        }
+        std::cout << "Total\t"
+                  << std::accumulate(initial.begin(), initial.end(), 0.0)
+                  << "\t-\t" << total << '\n';
     }
 
     void PrintSummary(double alilqr_violation,
@@ -559,6 +635,14 @@ private:
         solver_->ShowSolverState();
         std::cout << "AL-iLQR iterations : " << solver_->TotalIterations()
              << ", time : " << solver_->SolveTimeMs() << " ms\n";
+        const auto &stats = solver_->Stats();
+        std::cout << "AL-iLQR us (derivatives, backward, forward, update) : "
+                  << stats.derivative_us << " " << stats.backward_us << " "
+                  << stats.forward_us << " " << stats.update_us << "\n"
+                  << "AL-iLQR counts (outer, backward, derivatives, searches, trials) : "
+                  << stats.outer << " " << stats.backward_calls << " "
+                  << stats.derivative_calls << " " << stats.searches << " "
+                  << stats.trials << "\n";
         std::cout << "AL-iLQR max_violation : " << alilqr_violation << "\n";
         if (project) {
             std::cout << "ALTRO projection method : "
@@ -571,6 +655,22 @@ private:
         }
         std::cout << "ALTRO projection status : "
              << altro::ProjectionStatusName(projection.status) << "\n";
+        if (predictive_) {
+            std::cout << "Active set (mandatory last, added, released, resolves, cycles, exhausted) : "
+                      << working_set_.mandatory << " " << working_set_.added << " "
+                      << working_set_.released << " " << working_set_.resolves << " "
+                      << working_set_.cycles << " " << working_set_.exhausted << "\n";
+        }
+        if (check_reference_) {
+            std::cout << "Reference check : "
+                      << (!check_.matched ? "unavailable" :
+                          check_.fresh < kTol ? "passed" : "failed") << "\n"
+                      << "Reference corrections : " << check_.corrections << "\n"
+                      << "First fresh violation : " << check_.first_fresh << "\n"
+                      << "Frozen violation : " << check_.frozen << "\n"
+                      << "Fresh violation : " << check_.fresh << "\n"
+                      << "Worst constraint : " << check_.worst << " " << check_.stage << "\n";
+        }
         std::cout << "ALTRO solver max violation : " << GetMaxViolation() << "\n";
         const auto &cost_union = solver_->Problem().GetCostUnionPtr();
         for (const auto &cons_ptr : cost_union->GetImmutableEqConstraints()) {
@@ -593,9 +693,13 @@ private:
     std::unique_ptr<ALILQRSolver<T, M, N>> solver_;
     std::vector<double> step_sizes_;
     int steps_num_;
+    bool check_reference_ = false;
+    bool predictive_ = false;
+    altro::WorkingSetStats working_set_;
     double active_dist_ = 0.05;
     double projection_trigger_ = kDefaultProjectionTrigger;
     bool print_summary_ = true;
+    bool report_costs_ = false;
     altro::ProjectionMethod projection_method_ =
             altro::ProjectionMethod::Riccati;
 };

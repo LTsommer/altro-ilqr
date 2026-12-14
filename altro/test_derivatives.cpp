@@ -2,6 +2,7 @@
 #include "model/smooth_kappa_model.h"
 #include "motion_planning/cost_functions/cost_terms.hpp"
 #include "motion_planning/mix_model.h"
+#include "motion_planning/adaptive_weight.h"
 
 #include <algorithm>
 #include <array>
@@ -199,6 +200,7 @@ bool CheckCentripetalJerkCost(const MixModel::State &x,
 CostTermConfig MakeConfig() {
     CostTermConfig config{};
     config.steps = {0.4};
+    config.s = {0.0, 1.0};
     for (auto &[index, weight] : config.weights) {
         weight = 0.7 + 0.1 * index;
     }
@@ -747,6 +749,429 @@ bool CheckUnion(const CostTermConfig &config,
     return passed;
 }
 
+bool CheckSteeringCosts() {
+    auto config = MakeConfig();
+    config.weights[WeightLatJerk] = 0.2;
+    config.weights[WeightDotKappa] = 1.0;
+    config.mfob_lat_jerk = true;
+    config.cascade_dot_kappa = true;
+    CentripetalJerkCostFunc jerk(config);
+    DotCurveCostFunc rate(config);
+    using Cost = CostFunc<double, 6, 2>;
+    Cost::MatrixLXX xx;
+    Cost::MatrixLUU uu;
+    Cost::MatrixLXU xu;
+    Cost::MatrixHZ h;
+    Cost::MatrixZ z;
+    // The steering rate is the second control here, not a state.
+    z << 0, 0, 0.1, 0.1, 2.0, -1.2, 0.4, 0.06;
+    const auto near = [](double a, double b) { return std::abs(a - b) < 1e-11; };
+    Cost::MatrixZ expected;
+    expected << 0, 0, 0, 0.6912, 0.01152, -0.0576, 0, -0.384;
+    if (!near(EvaluateValue(jerk, 0, z)(0), 0.02304) ||
+        !EvaluateGradient(jerk, 0, z).isApprox(expected, 1e-11) ||
+        !CheckTerm(jerk, 0, z, "mfob jerk") ||
+        !jerk.Hessian(0, z.head<6>(), z.tail<2>(), xx, uu, xu) ||
+        !near(LateralJerk(z.head<6>(), z.tail<2>()), -0.24)) {
+        return false;
+    }
+    h << xx, xu, xu.transpose(), uu;
+    // GN uses the outer product of residual derivatives, not the exact Hessian.
+    Cost::MatrixZ jac;
+    jac << 0, 0, 0, -7.2, -0.12, 0.6, 0, 4;
+    if (!h.isApprox(0.2 * jac * jac.transpose(), 1e-11)) {
+        return false;
+    }
+    for (double q : {-0.06, -0.045, -0.03, 0.0, 0.03, 0.045, 0.06}) {
+        z(7) = q;
+        const bool active = std::abs(q) > 0.045;
+        if (!near(EvaluateValue(rate, 0, z)(0), active ? 0.0034875 : 0.5 * q * q) ||
+            !near(EvaluateGradient(rate, 0, z)(7), active ? std::copysign(0.285, q) : q) ||
+            !rate.Hessian(0, z.head<6>(), z.tail<2>(), xx, uu, xu) ||
+            !near(uu(1, 1), active ? 16.0 : 1.0)) {
+            return false;
+        }
+        h << xx, xu, xu.transpose(), uu;
+        if (std::abs(q) != 0.045 &&
+            (!CheckTerm(rate, 0, z, "steering rate") ||
+             !CheckDerivative("steering rate Hessian", z, h,
+                    [&](const auto &p) { return EvaluateGradient(rate, 0, p); },
+                    kCostHessian))) {
+            return false;
+        }
+    }
+    rate.ScaleFromInitialCost(10, 5);
+    config.dot_kappa_factors = {0.5, 1.0};
+    static_cast<Cost &>(rate).UpdateConfig(config);
+    z(mVel) = 0.0;
+    double value = 1;
+    return near(EvaluateValue(rate, 0, z)(0), 0.25 * 0.0034875) &&
+           CheckTerm(jerk, 0, z, "mfob jerk at rest") &&
+           !jerk.Evaluate(1, z.head<6>(), z.tail<2>(), value) && value == 0 &&
+           !rate.Evaluate(1, z.head<6>(), z.tail<2>(), value) && value == 0;
+}
+
+bool CheckMpExperiments() {
+    auto config = MakeConfig();
+    config.yaw.assign(2, kPi / 2);
+    config.p_ref.assign(2, Vector2d(1, 2));
+    config.weights[WeightRefOffset] = 2;
+    config.weights[WeightTerminalLateral] = 4;
+    config.weights[WeightProgress] = 3;
+    config.weights[WeightVelDiff] = 2;
+    config.s.back() = 7;
+    config.goal_s = 9;
+    config.use_corridor = true;
+    config.terminal_l = -0.5;
+    config.underspeed_gain = 0.2;
+    config.velocity = {0, 3};
+    config.ref_factors = {0.5, 1};
+    RoadAxisCost<RoadAxis::Lateral> lateral(config);
+    RoadAxisCost<RoadAxis::TerminalLateral> terminal(config);
+    RoadAxisCost<RoadAxis::Progress> progress(config);
+    TargetSpeedCostFunc speed(config);
+    MixModel::MatrixZ z = MixModel::MatrixZ::Zero();
+    z.head<2>() << 2, 5;
+    z(mVel) = 2;
+    const auto check = [&](const auto &term, int t, double value) {
+        CostFunc<double, 6, 2>::MatrixLXX xx;
+        CostFunc<double, 6, 2>::MatrixLUU uu;
+        CostFunc<double, 6, 2>::MatrixLXU xu;
+        if (std::abs(EvaluateValue(term, t, z)(0) - value) > 1e-10 ||
+            !CheckTerm(term, t, z, term.GetName()) ||
+            !term.Hessian(t, z.head<6>(), z.tail<2>(), xx, uu, xu)) {
+            return false;
+        }
+        CostFunc<double, 6, 2>::MatrixHZ h;
+        h << xx, xu, xu.transpose(), uu;
+        return CheckDerivative(term.GetName() + " Hessian", z, h,
+                [&](const auto &p) { return EvaluateGradient(term, t, p); }, kCostHessian);
+    };
+    // Northbound. The second coordinate affects only longitudinal progress.
+    if (!check(lateral, 0, 0.5) || !check(lateral, 1, 1.0) ||
+        !check(terminal, 0, 0) || !check(terminal, 1, 0.5) ||
+        !check(progress, 0, 0) || !check(progress, 1, 1.5) ||
+        !check(speed, 0, 4) || !check(speed, 1, 0.2)) {
+        return false;
+    }
+    terminal.ScaleFromInitialCost(8, 4);
+    config.terminal_l = 0;
+    terminal.UpdateConfig(config);
+    z(mVel) = 4;
+    z(mYPos) = -2;
+    if (!check(progress, 1, 48) || !check(terminal, 1, 1) || !check(speed, 1, 1)) {
+        return false;
+    }
+    config.underspeed_gain = 0;
+    speed.UpdateConfig(config);
+    z(mVel) = 1;
+    return check(speed, 1, 0) && check(speed, 0, 1);
+}
+
+bool CheckHeadingSearch(double origin) {
+    // Adjacent lanes in opposite directions, followed by a crossing and
+    // a partial final block. Distinct headings expose an incorrect tie break.
+    auto config = MakeConfig();
+    config.weights[WeightHeading] = 1.0;
+    config.steps = {0.2};
+    config.ref_x.clear();
+    config.ref_y.clear();
+    const auto add = [&](double x, double y) {
+        config.ref_x.push_back(origin + x);
+        config.ref_y.push_back(origin + y);
+    };
+    for (int i = 0; i <= 20; ++i) {
+        add(i, 0);
+    }
+    for (int i = 20; i >= 0; --i) {
+        add(i, 2);
+    }
+    add(0, 6);
+    add(9, 6);
+    add(9, -5);
+    add(17, -7);
+
+    std::vector<altro::LineSegment2d> segments;
+    std::vector<double> headings;
+    for (size_t i = 1; i < config.ref_x.size(); ++i) {
+        segments.emplace_back(Vec2d(config.ref_x[i - 1], config.ref_y[i - 1]),
+                              Vec2d(config.ref_x[i], config.ref_y[i]));
+        headings.push_back(0.001 * i * i);
+    }
+    HeadingCostFunc term(config, headings);
+    const auto check = [&](const Vec2d &p) {
+        // Independent oracle: visit every closed segment in reference order.
+        size_t best = 0;
+        double distance = std::numeric_limits<double>::infinity();
+        for (size_t i = 0; i < segments.size(); ++i) {
+            const double d = segments[i].DistanceSquareTo(p);
+            if (d < distance) {
+                best = i;
+                distance = d;
+            }
+        }
+        MixModel::MatrixZ z = MixModel::MatrixZ::Zero();
+        z.head<3>() << p.x(), p.y(), -0.3;
+        const double value = EvaluateValue(term, 0, z)(0);
+        if (best + 1 == segments.size()) {
+            return std::isnan(value);
+        }
+        const auto &segment = segments[best];
+        const double alpha = segment.ProjectOntoUnit(p) / segment.length();
+        const double turn = AngleDifference(headings[best + 1], headings[best]);
+        const double error = AngleDifference(z(mTheta), headings[best] + alpha * turn);
+        const auto gradient = EvaluateGradient(term, 0, z);
+        const double slope = -turn / segment.length();
+        const auto &dir = segment.unit_direction();
+        return std::abs(value - 0.5 * error * error) < 1e-12 &&
+               std::abs(gradient(mTheta) - error) < 1e-12 &&
+               std::abs(gradient(mXPos) - error * slope * dir.x()) < 1e-12 &&
+               std::abs(gradient(mYPos) - error * slope * dir.y()) < 1e-12;
+    };
+
+    // Seed the later branch first, then query a tie, a crossing, and a
+    // shared vertex. The final segment must still trigger the cutoff.
+    for (const Vec2d &p : std::vector<Vec2d>{{4, 2}, {4, 1}, {9, -1}, {9, 0},
+                                            {8.5, 0}, {8, 0}, {16, -7}, {1, 0}}) {
+        if (!check({origin + p.x(), origin + p.y()})) {
+            return false;
+        }
+    }
+    for (int i = 0; i < 1000; ++i) {
+        const double x = origin + ((i * 73) % 251 - 25) * 0.1;
+        const double y = origin + ((i * 37) % 157 - 79) * 0.1;
+        if (!check({x, y})) {
+            return false;
+        }
+    }
+    return term.SegmentChecks() < term.Searches() * segments.size();
+}
+
+bool CheckHeadingCache() {
+    auto config = MakeConfig();
+    config.ref_x = {0, 10, 20, 30};
+    config.ref_y = {0, 0, 0, 0};
+    config.steps = {0.2, 0.2};
+    config.weights[WeightHeading] = 10.0;
+    HeadingCostFunc term(config, {0.0, 1.0, 0.5});
+    MixModel::MatrixZ z = MixModel::MatrixZ::Zero();
+    z.head<3>() << 5, 1, 0.6;
+    HeadingCostFunc::MatrixLXX xx;
+    HeadingCostFunc::MatrixLUU uu;
+    HeadingCostFunc::MatrixLXU xu;
+    const auto near = [](double a, double b) { return std::abs(a - b) < 1e-12; };
+    const auto hessian = [&]() {
+        return term.Hessian(1, z.head<6>(), z.tail<2>(), xx, uu, xu);
+    };
+    if (!near(EvaluateValue(term, 1, z)(0), 0.05) ||
+        !near(EvaluateGradient(term, 1, z)(mTheta), 1.0) || !hessian() ||
+        !near(xx(mXPos, mTheta), -1.0) || term.Searches() != 1 ||
+        term.CacheHits() != 2) {
+        return false;
+    }
+    // Reusing geometry must still respect a new angle and a new scale.
+    z(mTheta) = 0.7;
+    term.ScaleFromInitialCost(2.0, 1.0);
+    if (!near(EvaluateValue(term, 1, z)(0), 0.1) || term.Searches() != 1) {
+        return false;
+    }
+    term.ResetInitialScale();
+    // A tie uses the earlier segment. A one-ULP change crosses the joint.
+    z(mXPos) = 10.0;
+    z(mYPos) = 0.0;
+    if (!hessian() || !near(xx(mXPos, mTheta), -1.0)) {
+        return false;
+    }
+    z(mXPos) = std::nextafter(10.0, 20.0);
+    if (!hessian() || !near(xx(mXPos, mTheta), 0.5) || term.Searches() != 3) {
+        return false;
+    }
+    // A rejected trial on the final segment suppresses later cached stages.
+    z(mXPos) = 5.0;
+    const double last = EvaluateValue(term, 2, z)(0);
+    z(mXPos) = 25.0;
+    if (hessian()) {
+        return false;
+    }
+    z(mXPos) = 5.0;
+    return std::isnan(EvaluateValue(term, 2, z)(0)) && hessian() &&
+           near(EvaluateValue(term, 2, z)(0), last) && term.CacheHits() == 4;
+}
+
+bool CheckHeadingTracking() {
+    auto config = MakeConfig();
+    config.ref_x = {0.0, 10.0, 20.0};
+    config.ref_y = {0.0, 0.0, 0.0};
+    config.steps = {0.2};
+    config.weights[WeightHeading] = 10.0;
+    HeadingCostFunc term(config, {0.1, 1.1});
+    MixModel::MatrixZ z = MixModel::MatrixZ::Zero();
+    z.head<3>() << 5.0, 0.3, 0.7;
+
+    // Native end_heading fixture: alpha=0.5, delta=0.1, J=(-0.1,0,1).
+    for (int t : {kRunning, kTerminal}) {
+        const double factor = t == kRunning ? 1.0 : 5.0;
+        const Eigen::Vector3d expected(-0.1, 0.0, 1.0);
+        if (!(std::abs(EvaluateValue(term, t, z)(0) - 0.05 * factor) < 1e-12) ||
+            !EvaluateGradient(term, t, z).head<3>().isApprox(factor * expected, 1e-12) ||
+            !CheckTerm(term, t, z, "interpolated heading")) {
+            return false;
+        }
+        HeadingCostFunc::MatrixLXX xx;
+        HeadingCostFunc::MatrixLUU uu;
+        HeadingCostFunc::MatrixLXU xu;
+        if (!term.Hessian(t, z.head<6>(), z.tail<2>(), xx, uu, xu) ||
+            !xx.topLeftCorner<3, 3>().isApprox(
+                    10.0 * factor * expected * expected.transpose(), 1e-12)) {
+            return false;
+        }
+        HeadingCostFunc::MatrixHZ h;
+        h << xx, xu, xu.transpose(), uu;
+        if (!CheckDerivative("heading Hessian", z, h,
+                [&](const auto &p) { return EvaluateGradient(term, t, p); },
+                kCostHessian)) {
+            return false;
+        }
+    }
+
+    config.steps = {0.4, 0.2};
+    HeadingCostFunc wrapped(config, {kPi - 0.1, -kPi + 0.1});
+    z(mTheta) = -kPi + 0.02;
+    if (!(std::abs(EvaluateValue(wrapped, 0, z)(0) - 0.004) < 1e-12) ||
+        !CheckTerm(wrapped, 0, z, "heading across pi")) {
+        return false;
+    }
+    // Before the first station alpha is negative and must not be clipped.
+    z.head<3>() << -1.0, 0.3, 0.0;
+    if (!(std::abs(EvaluateValue(term, 0, z)(0)) < 1e-12)) {
+        return false;
+    }
+    // Last segment has no second heading. A trial cannot poison the next pass.
+    z(mXPos) = 15.0;
+    if (!std::isnan(EvaluateValue(wrapped, 1, z)(0))) {
+        return false;
+    }
+    z(mXPos) = 5.0;
+    if (!std::isnan(EvaluateValue(wrapped, 2, z)(0)) ||
+        !std::isfinite(EvaluateValue(wrapped, 0, z)(0)) ||
+        !std::isfinite(EvaluateValue(wrapped, 2, z)(0))) {
+        return false;
+    }
+    // Derivatives must also follow the station tangent on a rotated road.
+    config.ref_x = {0.0, 6.0, 12.0};
+    config.ref_y = {0.0, 8.0, 16.0};
+    HeadingCostFunc rotated(config, {0.1, 1.1});
+    z.head<3>() << 3.0, 4.0, 0.7;
+    return CheckTerm(rotated, 0, z, "rotated heading") &&
+           CheckTerm(rotated, 2, z, "terminal rotated heading");
+}
+
+bool CheckAdaptiveWeights() {
+    auto config = MakeConfig();
+    config.bound_s = {0.0, 10.0};
+    config.bound_segments = config.p_bound;
+    config.bound_left_safe_dist = config.left_safe_dist;
+    config.bound_right_safe_dist = config.right_safe_dist;
+    config.bound_target_l = {0.0, -0.35};
+    config.bound_left_comfort_dist = {0.5, 0.6};
+    config.bound_right_comfort_dist = {0.7, 0.8};
+    config.bound_factors = {altro::RoadWeights(1.4, 0.0),
+                            altro::RoadWeights(0.2, -0.08)};
+    config.weights[WeightRefOffset] = 10.0;
+    config.weights[WeightDotKappa] = 8.0;
+    config.weights[WeightJerk] = 4.0;
+    config.jerk_factor = altro::StartJerkFactor(0.49);
+    using Union = CostUnion<double, 6, 2>;
+    Union costs(config);
+    costs.AddCostTerm(std::make_unique<OffsetCostFunc<double, 6, 2>>(config));
+    costs.AddCostTerm(std::make_unique<DotCurveCostFunc>(config));
+    costs.AddCostTerm(std::make_unique<LinearJerkCostFunc>(config));
+    Union::States x(2, Union::State::Zero());
+    Union::Controls u(1, Union::Control::Zero());
+    u.front() << 2.0, 0.5;
+    // Reference line direction (0.6, 0.8). Both points have 1 m offset.
+    x[0].head<2>() << 5.2, 8.6;
+    x[1].head<2>() << 0.4, 2.2;
+    costs.UpdateConfig(x);
+    const auto &terms = costs.GetCostTerms();
+    const auto raw = costs.SoftCosts(x, u);
+    const auto near = [](double a, double b) { return std::abs(a - b) < 1e-9; };
+    if (!near(altro::StartJerkFactor(0.5), 1.0) ||
+        !near(altro::RoadWeights(0.4, 0.05).offset, 0.3) ||
+        !near(altro::RoadWeights(0.4, 0.05).dot_kappa, 0.75) ||
+        !near(raw[0], 5.5) || !near(raw[1], 0.5) || !near(raw[2], 4.0)) {
+        std::cerr << "Unexpected adaptive costs: " << raw[0] << ", "
+                  << raw[1] << ", " << raw[2] << '\n';
+        return false;
+    }
+    for (size_t i = 0; i < terms.size(); ++i) {
+        terms[i]->ScaleFromInitialCost(raw[i], 0.5);
+    }
+    const auto scaled = costs.SoftCosts(x, u);
+    if (!near(scaled[0], 0.5) || !near(scaled[1], 0.5) ||
+        !near(scaled[2], 0.5)) {
+        std::cerr << "Initial cost scale mismatch\n";
+        return false;
+    }
+    bool passed = true;
+    for (int t : {kRunning, kTerminal}) {
+        Union::MatrixZ point;
+        point << x[t], u[0];
+        for (const auto &term : terms) {
+            if (t == kTerminal && term != terms[0]) {
+                continue;
+            }
+            const auto label = term->GetName() + " adaptive " + std::to_string(t);
+            passed &= CheckTerm(*term, t, point, label);
+            Union::MatrixLXX xx;
+            Union::MatrixLUU uu;
+            Union::MatrixLXU xu;
+            if (!term->Hessian(t, x[t], u[0], xx, uu, xu)) {
+                return false;
+            }
+            Union::MatrixHZ hessian;
+            hessian << xx, xu, xu.transpose(), uu;
+            passed &= CheckDerivative(
+                    label + " Hessian", point, hessian,
+                    [&](const auto &p) { return EvaluateGradient(*term, t, p); },
+                    kCostHessian);
+        }
+    }
+    passed &= costs.GetConfig().left_comfort_dist == std::vector<double>{0.6, 0.5};
+    passed &= costs.GetConfig().right_comfort_dist == std::vector<double>{0.8, 0.7};
+    std::swap(x[0], x[1]);
+    // A final check must not change the weights from the last solve.
+    passed &= near(costs.GetConfig().terminal_l, 0.0);
+    const double previous_s = costs.GetConfig().s.back();
+    passed &= costs.MatchConstraints(x);
+    passed &= near(costs.GetConfig().terminal_l, -0.35);
+    passed &= costs.GetConfig().s.back() > previous_s;
+    passed &= near(terms[0]->Weight(0), 1.0 / 11.0);
+    passed &= costs.GetConfig().left_comfort_dist == config.bound_left_comfort_dist;
+    passed &= costs.GetConfig().right_comfort_dist == config.bound_right_comfort_dist;
+    passed &= costs.GetConfig().left_safe_dist == config.bound_left_safe_dist;
+    auto invalid = x;
+    invalid.back()(0) = kNaN;
+    passed &= !costs.MatchConstraints(invalid);
+    passed &= costs.GetConfig().left_comfort_dist == config.bound_left_comfort_dist;
+    auto bad = config;
+    bad.bound_right_comfort_dist.clear();
+    passed &= !Union(bad).MatchConstraints(x);
+    bad = config;
+    bad.bound_s.back() = kNaN;
+    passed &= !Union(bad).MatchConstraints(x);
+    bad = config;
+    bad.bound_segments.back().clear();
+    passed &= !Union(bad).MatchConstraints(x);
+    costs.RefreshCostReferences();
+    passed &= near(terms[0]->Weight(0), 10.0 / 11.0);
+    passed &= near(terms[0]->Weight(1), 1.0 / 11.0);
+    passed &= near(terms[1]->Weight(0), 8.0);
+    terms[0]->ResetInitialScale();
+    passed &= near(terms[0]->Weight(0), 10.0);
+    return passed;
+}
+
 bool RunGradientChecks() {
     const auto config = MakeConfig();
     const auto smooth_registry = altro::CurvatureTermRegistry();
@@ -784,6 +1209,12 @@ bool RunGradientChecks() {
     legacy_outside(kYPos) = 9.0;
 
     bool passed = CheckPenalties();
+    passed &= CheckHeadingTracking();
+    passed &= CheckHeadingCache();
+    passed &= CheckHeadingSearch(0.0);
+    passed &= CheckHeadingSearch(4.4e6);
+    passed &= CheckMpExperiments();
+    passed &= CheckSteeringCosts();
     passed &= CheckRegisteredCosts(config, smooth_registry, smooth[1]);
     passed &= CheckRegisteredCosts(config, mix_registry, mix[1]);
     passed &= CheckUnregisteredCosts(config, smooth[1], legacy);
@@ -918,6 +1349,9 @@ bool CheckCurvedSpeedLimit() {
 int main(int argc, char **argv) {
     if (argc == 2) {
         const std::string test = argv[1];
+        if (test == "adaptive-weights") {
+            return CheckAdaptiveWeights() ? EXIT_SUCCESS : EXIT_FAILURE;
+        }
         if (test == "yaw-rate") {
             return CheckYawRateCost() ? EXIT_SUCCESS : EXIT_FAILURE;
         }
