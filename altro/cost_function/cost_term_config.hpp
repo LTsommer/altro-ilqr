@@ -34,7 +34,15 @@ enum WeightIndex {
     WeightLatAcc,
     WeightLatJerk,
     WeightDotKappa,
+    WeightHeading,
     WeightComfortDist, // keeping the preferred (comfort) distance to the boundaries
+    WeightTerminalLateral,
+    WeightProgress,
+};
+
+struct RoadWeightFactors {
+    double offset;
+    double dot_kappa;
 };
 
 struct CostTermConfig {
@@ -54,6 +62,9 @@ struct CostTermConfig {
             {WeightLatAcc, 0.0},
             {WeightLatJerk, 0.0},
             {WeightDotKappa, 0.0},
+            {WeightHeading, 0.0},
+            {WeightTerminalLateral, 0.0},
+            {WeightProgress, 0.0},
             {WeightComfortDist, 0.0}};
     std::vector<double> velocity{};
     std::vector<double> acceleration{};
@@ -63,6 +74,18 @@ struct CostTermConfig {
     std::vector<Vector2d> p_ref; // reference points: p_ref[i] = [x, y]
     std::vector<double> steps;
     std::vector<double> ref_factors; // weight discount factor for each p_ref[i]
+    std::vector<double> dot_kappa_factors;
+    std::vector<RoadWeightFactors> bound_factors; // indexed like bound_s
+    // Optional mp experiments. The goal is fixed, the terminal frame is rematched.
+    bool use_corridor = false;
+    bool cascade_dot_kappa = false;
+    bool mfob_lat_jerk = false;
+    double underspeed_gain = 1.0;
+    double goal_s = 0.0;
+    double terminal_l = 0.0;
+    std::vector<double> bound_target_l;
+    double jerk_factor = 1.0;
+    double initial_cost_limit = 0.0; // zero disables per-term initial scaling
     std::vector<double> u_min{};
     std::vector<double> u_max{};
     std::vector<double> ref_x;
@@ -75,6 +98,9 @@ struct CostTermConfig {
     std::vector<std::vector<Vector2d>> bound_segments;
     vector<double> bound_left_safe_dist;
     vector<double> bound_right_safe_dist;
+    // Optional spatial pair. Empty preserves the time-indexed comfort margins.
+    vector<double> bound_left_comfort_dist;
+    vector<double> bound_right_comfort_dist;
     // Per step. safe_dist: minimum distance to the boundaries (hard constraint);
     // comfort_dist: preferred distance, kept by a soft cost so it can give way in narrow places.
     std::vector<double> left_safe_dist;

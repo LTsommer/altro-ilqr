@@ -42,7 +42,7 @@ struct ResolvedConstraint {
 };
 
 template<unsigned StateDim, unsigned ControlDim>
-bool ResolveTerms(
+bool ResolveCostsAndConstraints(
         const SolverSettings &settings,
         const SolverTermRegistry<StateDim, ControlDim> &registry,
         const std::string &config_path,
@@ -213,7 +213,7 @@ inline std::unique_ptr<ALTROSolver<double, 5, 1>> BuildALTROSolver(
     std::vector<Registry::AddCost> costs;
     std::vector<detail::ResolvedConstraint<Registry::ConstraintFactory>>
             constraints;
-    if (!detail::ResolveTerms(
+    if (!detail::ResolveCostsAndConstraints(
                 *settings, registry, options.config_path, costs, constraints)) {
         return nullptr;
     }
@@ -227,12 +227,13 @@ inline std::unique_ptr<ALTROSolver<double, 5, 1>> BuildALTROSolver(
     for (const Registry::AddCost add_cost : costs) {
         add_cost(*problem);
     }
-    for (const auto &term : constraints) {
-        auto values = std::make_unique<ConstraintValues>(steps.size());
-        values->LoadConstraint(term.make(config));
-        values->SetDual(term.dual);
-        values->SetPenalty(term.penalty);
-        problem->AddIneqConstraint(std::move(values));
+    for (const auto &constraint : constraints) {
+        auto constraint_values =
+                std::make_unique<ConstraintValues>(steps.size());
+        constraint_values->LoadConstraint(constraint.make(config));
+        constraint_values->SetDual(constraint.dual);
+        constraint_values->SetPenalty(constraint.penalty);
+        problem->AddIneqConstraint(std::move(constraint_values));
     }
 
     auto model = std::make_unique<SmoothKappaModel>();
@@ -297,7 +298,7 @@ inline std::unique_ptr<ALTROSolver<double, 6, 2>> BuildALTROSolver(
     std::vector<Registry::AddCost> costs;
     std::vector<detail::ResolvedConstraint<Registry::ConstraintFactory>>
             constraints;
-    if (!detail::ResolveTerms(
+    if (!detail::ResolveCostsAndConstraints(
                 *settings, registry, options.config_path, costs, constraints)) {
         return nullptr;
     }
@@ -311,12 +312,13 @@ inline std::unique_ptr<ALTROSolver<double, 6, 2>> BuildALTROSolver(
     for (const Registry::AddCost add_cost : costs) {
         add_cost(*problem);
     }
-    for (const auto &term : constraints) {
-        auto values = std::make_unique<ConstraintValues>(steps.size());
-        values->LoadConstraint(term.make(config));
-        values->SetDual(term.dual);
-        values->SetPenalty(term.penalty);
-        problem->AddIneqConstraint(std::move(values));
+    for (const auto &constraint : constraints) {
+        auto constraint_values =
+                std::make_unique<ConstraintValues>(steps.size());
+        constraint_values->LoadConstraint(constraint.make(config));
+        constraint_values->SetDual(constraint.dual);
+        constraint_values->SetPenalty(constraint.penalty);
+        problem->AddIneqConstraint(std::move(constraint_values));
     }
 
     auto model = std::make_unique<MixModel>();

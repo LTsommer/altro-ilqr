@@ -39,6 +39,63 @@ std::optional<SolverSettings> SolverConfig::Load(CostTermConfig config,
     if (!constraints || !ApplyTuning(config, kind)) {
         return std::nullopt;
     }
+    if (kind == ProblemKind::MotionPlanning) {
+        const auto has = [&](const char *name) {
+            return std::find(costs->begin(), costs->end(), name) != costs->end();
+        };
+        if (has("offset") && has("lateral_offset")) {
+            Error("offset and lateral_offset are mutually exclusive");
+            return std::nullopt;
+        }
+        if ((has("terminal_lateral") &&
+             !TakeNumber("weight.terminal_lateral", config.weights.at(WeightTerminalLateral), 0.0)) ||
+            (has("progress") && !TakeNumber("weight.progress", config.weights.at(WeightProgress), 0.0)) ||
+            (has("target_speed") && entries_.count("speed.underspeed_gain") &&
+             !TakeNumber("speed.underspeed_gain", config.underspeed_gain, 0.0, 1.0))) {
+            return std::nullopt;
+        }
+        if (has("dot_kappa") && entries_.count("dot_kappa.model")) {
+            const auto model = Take("dot_kappa.model");
+            if (*model != "quadratic" && *model != "cascade") {
+                Error("dot_kappa.model must be quadratic or cascade");
+                return std::nullopt;
+            }
+            config.cascade_dot_kappa = *model == "cascade";
+        }
+        if (has("lat_jerk") && entries_.count("lat_jerk.model")) {
+            const auto model = Take("lat_jerk.model");
+            if (*model != "derivative" && *model != "mfob") {
+                Error("lat_jerk.model must be derivative or mfob");
+                return std::nullopt;
+            }
+            config.mfob_lat_jerk = *model == "mfob";
+        }
+        if (has("terminal_lateral") && entries_.count("terminal.target")) {
+            const auto target = Take("terminal.target");
+            if (*target != "center" && *target != "corridor") {
+                Error("terminal.target must be center or corridor");
+                return std::nullopt;
+            }
+            config.use_corridor = *target == "corridor";
+            if (config.use_corridor && config.bound_target_l.empty()) {
+                Error("terminal corridor needs spatial targets");
+                return std::nullopt;
+            }
+        }
+        const bool soft = std::find(costs->begin(), costs->end(), "heading") != costs->end();
+        const bool hard = std::find(constraints->begin(), constraints->end(), "heading") !=
+                          constraints->end();
+        if (soft && !TakeNumber("weight.heading", config.weights.at(WeightHeading), 0.0)) {
+            return std::nullopt;
+        }
+        // Older mp files supply both bounds even when the constraint is disabled.
+        if ((hard || entries_.count("limit.yaw_diff_min") ||
+             entries_.count("limit.yaw_diff_max")) &&
+            !TakeBounds("yaw_diff", config.yaw_diff_min, config.yaw_diff_max,
+                        -std::numeric_limits<double>::infinity())) {
+            return std::nullopt;
+        }
+    }
     const auto projection = TakeProjectionMethod();
     if (!projection) {
         return std::nullopt;
@@ -219,10 +276,7 @@ bool SolverConfig::ApplyTuning(CostTermConfig &config, ProblemKind kind) {
              {"jerk", WeightJerk},
              {"dot_kappa", WeightDotKappa},
              {"comfort_dist", WeightComfortDist}},
-            {{"yaw_diff",
-              &CostTermConfig::yaw_diff_min,
-              &CostTermConfig::yaw_diff_max},
-             {"kappa", &CostTermConfig::kappa_min, &CostTermConfig::kappa_max},
+            {{"kappa", &CostTermConfig::kappa_min, &CostTermConfig::kappa_max},
              {"acc", &CostTermConfig::acc_min, &CostTermConfig::acc_max},
              {"lat_jerk",
               &CostTermConfig::lat_jerk_min,

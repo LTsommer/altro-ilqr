@@ -40,6 +40,21 @@ class CostFunc : public FunctionBase<T, M, N> {
 public:
     OCP_VARIABLES(T, M, N)
     CostFunc() = default;
+    explicit CostFunc(double weight, const std::vector<double> &factors = {})
+        : factors_(factors), base_weight_(weight) {}
+
+    // The same effective coefficient is used by Evaluate, Gradient, Hessian
+    // and the standalone Hessian requests made by polishing.
+    double Weight(int step) const {
+        const double local = factors_.empty() ? 1.0 : factors_.at(step);
+        return base_weight_ * local * initial_scale_;
+    }
+    double InitialScale() const { return initial_scale_; }
+    void ResetInitialScale() { initial_scale_ = 1.0; }
+    void ScaleFromInitialCost(double value, double limit) {
+        initial_scale_ = limit > 0.0 && value > limit ? limit / value : 1.0;
+    }
+
     virtual ~CostFunc() = default;
 
     void SetHorizon(const int &step) { horizon = step; }
@@ -77,6 +92,11 @@ public:
 
 protected:
     int horizon;
+    std::vector<double> factors_;
+
+private:
+    double base_weight_ = 0.0;
+    double initial_scale_ = 1.0;
 };
 
 template<typename T, unsigned M, unsigned N>

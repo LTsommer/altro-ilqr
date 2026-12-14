@@ -45,6 +45,7 @@ add_library(altro_solver STATIC
         model/smooth_kappa_model.cc
         motion_planning/constraints/constraints.cpp
         motion_planning/cost_functions/cost_terms.cpp
+        motion_planning/adaptive_weight.cpp
         motion_planning/mix_model.cc)
 target_link_libraries(altro_solver PUBLIC altro_solver_assembly)
 
@@ -94,7 +95,26 @@ if(BUILD_TESTING)
     add_test(NAME path-validation COMMAND test_path_validation)
     add_test(NAME constraints COMMAND test_constraint)
     add_test(NAME projection COMMAND test_projection)
+    add_test(NAME projection-status COMMAND test_constraint projection-status)
     add_test(NAME derivatives COMMAND test_derivatives)
+    add_test(NAME adaptive-weights COMMAND test_derivatives adaptive-weights)
+    foreach(case IN ITEMS default open left right alternating launch threshold slow tail)
+        set(case_dir "${CMAKE_CURRENT_BINARY_DIR}/scenarios/${case}")
+        file(MAKE_DIRECTORY "${case_dir}")
+        add_test(NAME mp-adaptive-${case}
+                COMMAND mp "${case_dir}" --scenario ${case} --weights adaptive --summary)
+        set_tests_properties(mp-adaptive-${case} PROPERTIES
+                FAIL_REGULAR_EXPRESSION "ALTRO projection skipped")
+    endforeach()
+    add_test(NAME mp-default-contract
+            COMMAND "${CMAKE_COMMAND}" "-DMP=$<TARGET_FILE:mp>"
+                "-DMP_CONFIG=${CMAKE_CURRENT_SOURCE_DIR}/config/mp.conf"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/scenarios/test_mp_default.cmake")
+    add_test(NAME mp-heading-contract
+            COMMAND "${CMAKE_COMMAND}" "-DMP=$<TARGET_FILE:mp>"
+                "-DMP_CONFIG=${CMAKE_CURRENT_BINARY_DIR}/mp.conf"
+                "-DMP_XY_CONFIG=${CMAKE_CURRENT_SOURCE_DIR}/config/mp_xy.conf"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/scenarios/test_heading.cmake")
     add_test(NAME derivatives-yaw-rate COMMAND test_derivatives yaw-rate)
     add_test(NAME derivatives-curved-speed-limit COMMAND test_derivatives curved-speed-limit)
     if(UNIX)

@@ -6,6 +6,24 @@
 
 #include <iostream>
 
+template<typename T, unsigned M, unsigned N>
+std::vector<double> CostUnion<T, M, N>::SoftCosts(const States &x,
+                                                  const Controls &u) const {
+    assert(x.size() == u.size() + 1);
+    std::vector<double> totals(cost_terms_.size(), 0.0);
+    const Control zero = Control::Zero();
+    for (size_t t = 0; t < x.size(); ++t) {
+        const auto &control = t < u.size() ? u[t] : zero;
+        for (size_t i = 0; i < cost_terms_.size(); ++i) {
+            double value = 0.0;
+            if (cost_terms_[i]->Evaluate(t, x[t], control, value)) {
+                totals[i] += value;
+            }
+        }
+    }
+    return totals;
+}
+
 template<typename T, unsigned M, unsigned int N>
 double CostUnion<T, M, N>::Evaluate(const int step,
                                     const State &x,
@@ -254,17 +272,94 @@ void CostUnion<T, M, N>::AddIneqConstraint(
 
 template<typename T, unsigned M, unsigned N>
 void CostUnion<T, M, N>::UpdateConfig(const States &x_res_seq) {
+    if (MatchConstraints(x_res_seq)) {
+        RefreshCostReferences();
+    }
+}
+
+template<typename T, unsigned M, unsigned N>
+void CostUnion<T, M, N>::RefreshCostReferences() {
+    for (const auto &ct : cost_terms_) {
+        ct->UpdateConfig(config_);
+    }
+}
+
+template<typename T, unsigned M, unsigned N>
+bool CostUnion<T, M, N>::MatchConstraints(const States &x_res_seq) {
     const size_t num_bounds = config_.bound_s.size();
+    const bool spatial_comfort = !config_.bound_left_comfort_dist.empty() ||
+                                 !config_.bound_right_comfort_dist.empty();
     if (!fcs_ or num_bounds < 2 or
         config_.bound_segments.size() != num_bounds or
         config_.bound_left_safe_dist.size() != num_bounds or
-        config_.bound_right_safe_dist.size() != num_bounds) {
-        return;
+        config_.bound_right_safe_dist.size() != num_bounds ||
+        (spatial_comfort && (config_.bound_left_comfort_dist.size() != num_bounds ||
+                             config_.bound_right_comfort_dist.size() != num_bounds)) ||
+        (!config_.bound_factors.empty() && config_.bound_factors.size() != num_bounds) ||
+        (!config_.bound_target_l.empty() && config_.bound_target_l.size() != num_bounds) ||
+        x_res_seq.size() != config_.steps.size() + 1) {
+        return false;
+    }
+    if (!std::is_sorted(config_.bound_s.begin(), config_.bound_s.end()) ||
+        !std::all_of(config_.bound_s.begin(), config_.bound_s.end(),
+                     [](double s) { return std::isfinite(s); })) {
+        return false;
     }
     const int size = x_res_seq.size();
+    // Validate the full match before changing any of the published references.
+    struct Match {
+        double x, y, yaw, s;
+        size_t index;
+    };
+    std::vector<Match> matches(size);
+    for (int t = 0; t < size; ++t) {
+        Vec2d sl;
+        if (!x_res_seq[t].allFinite() ||
+            fcs_->CartCoord2FrenetCoord(Vec2d(x_res_seq[t](0), x_res_seq[t](1)), sl)
+                    != TRANSFORM_SUCCESS ||
+            !std::isfinite(sl.x()) || !std::isfinite(sl.y())) {
+            return false;
+        }
+        const double s = sl.x();
+        const auto ref = fcs_->GetRefCurvePoint(s);
+        const double yaw = fcs_->GetRefCurveHeading(s);
+        if (!std::isfinite(ref.x) || !std::isfinite(ref.y) || !std::isfinite(yaw)) {
+            return false;
+        }
+        // Nearest boundary sample, breaking ties towards the following one.
+        const auto &stations = config_.bound_s;
+        const auto it = std::upper_bound(stations.begin(), stations.end(), s);
+        const size_t i = std::clamp<size_t>(it - stations.begin(), 1, num_bounds - 1);
+        const size_t k = s - stations[i - 1] < stations[i] - s ? i - 1 : i;
+        const auto &boundary = config_.bound_segments[k];
+        if (boundary.size() < 4 ||
+            !std::all_of(boundary.begin(), boundary.end(),
+                         [](const auto &p) { return p.allFinite(); }) ||
+            (boundary[0] - boundary[1]).squaredNorm() == 0.0 ||
+            (boundary[2] - boundary[3]).squaredNorm() == 0.0 ||
+            !std::isfinite(config_.bound_left_safe_dist[k]) ||
+            !std::isfinite(config_.bound_right_safe_dist[k]) ||
+            (spatial_comfort && (!std::isfinite(config_.bound_left_comfort_dist[k]) ||
+                                 !std::isfinite(config_.bound_right_comfort_dist[k])))) {
+            return false;
+        }
+        if (!config_.bound_target_l.empty() && !std::isfinite(config_.bound_target_l[k])) {
+            return false;
+        }
+        matches[t] = {ref.x, ref.y, yaw, s, k};
+    }
     // resize, not assign(size, {}): keeps the buffers of the per-step boundary segments, so the
     // element-wise copies below do not allocate again on every update.
     config_.p_bound.resize(size);
+    if (spatial_comfort) {
+        config_.left_comfort_dist.resize(size);
+        config_.right_comfort_dist.resize(size);
+    }
+    if (!config_.bound_factors.empty()) {
+        config_.ref_factors.resize(size);
+        config_.dot_kappa_factors.resize(size);
+    }
+    config_.s.resize(size);
     config_.p_ref.assign(size, Vector2d::Zero());
     config_.yaw.assign(size, 0.0);
     config_.ref_x.assign(size, 0.0);
@@ -272,34 +367,27 @@ void CostUnion<T, M, N>::UpdateConfig(const States &x_res_seq) {
     config_.left_safe_dist.assign(size, 0.0);
     config_.right_safe_dist.assign(size, 0.0);
     for (int t = 0; t < size; ++t) {
-        Vec2d frenet_pt;
-        (void)fcs_->CartCoord2FrenetCoord(
-                Vec2d(x_res_seq[t](0), x_res_seq[t](1)), frenet_pt);
-        const double s = frenet_pt.x();
-        const Point2D ref_point = fcs_->GetRefCurvePoint(s);
-        config_.p_ref[t] << ref_point.x, ref_point.y;
-        config_.ref_x[t] = ref_point.x;
-        config_.ref_y[t] = ref_point.y;
-        config_.yaw[t] = fcs_->GetRefCurveHeading(s);
-
-        // Boundary point nearest to s (bound_s[i - 1] <= s < bound_s[i], clamped at the ends).
-        // Its boundary pieces run parallel to the road, so the line constraint built from
-        // them stays valid around the vehicle.
-        const auto it = std::upper_bound(
-                config_.bound_s.begin(), config_.bound_s.end(), s);
-        const size_t i = std::min(
-                std::max<size_t>(std::distance(config_.bound_s.begin(), it), 1),
-                num_bounds - 1);
-        const size_t k = (s - config_.bound_s[i - 1] < config_.bound_s[i] - s)
-                                 ? i - 1
-                                 : i;
+        const auto &[x, y, yaw, s, k] = matches[t];
+        config_.s[t] = s;
+        if (t == size - 1 && !config_.bound_target_l.empty()) {
+            config_.terminal_l = config_.bound_target_l[k];
+        }
+        config_.p_ref[t] << x, y;
+        config_.ref_x[t] = x;
+        config_.ref_y[t] = y;
+        config_.yaw[t] = yaw;
         config_.p_bound[t] = config_.bound_segments[k];
+        if (!config_.bound_factors.empty()) {
+            const auto &factors = config_.bound_factors.at(k);
+            config_.ref_factors[t] = factors.offset;
+            config_.dot_kappa_factors[t] = factors.dot_kappa;
+        }
+        if (spatial_comfort) {
+            config_.left_comfort_dist[t] = config_.bound_left_comfort_dist[k];
+            config_.right_comfort_dist[t] = config_.bound_right_comfort_dist[k];
+        }
         config_.left_safe_dist[t] = config_.bound_left_safe_dist[k];
         config_.right_safe_dist[t] = config_.bound_right_safe_dist[k];
-    }
-
-    for (const auto &ct : cost_terms_) {
-        ct->UpdateConfig(config_);
     }
 
     for (const auto &cons_ptr : eqs_) {
@@ -309,6 +397,7 @@ void CostUnion<T, M, N>::UpdateConfig(const States &x_res_seq) {
     for (const auto &cons_ptr : ineqs_) {
         cons_ptr->UpdateConfig(config_);
     }
+    return true;
 }
 
 template class CostUnion<double, 5, 1>;

@@ -34,6 +34,9 @@ public:
 
     void SetHorizon(const int horizon) { horizon_ = horizon; }
 
+    // One total per registered soft term, in registration order. Excludes AL.
+    std::vector<double> SoftCosts(const States &x, const Controls &u) const;
+
     double Evaluate(const int step, const State &x, const Control &u) const;
 
     void CalcCostGradient(const int step,
@@ -88,6 +91,10 @@ public:
     // to the t-th reference point even when the vehicle is several meters behind or ahead of it.
     // Needs config.bound_s / bound_segments / bound_*_safe_dist; does nothing without them.
     void UpdateConfig(const States &x_res_seq);
+    // Recheck feasibility at new positions without overwriting the cost
+    // terms used for the last solve. Refresh them only before a new solve.
+    bool MatchConstraints(const States &x_res_seq);
+    void RefreshCostReferences();
 
     ConstraintValues<Equality> &GetEqConstraints() { return eqs_; }
 

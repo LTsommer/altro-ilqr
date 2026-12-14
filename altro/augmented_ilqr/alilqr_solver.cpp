@@ -21,8 +21,14 @@ void ALILQRSolver<T, M, N>::Solve(const State &x0,
                                   Controls &u_res_seq) {
     std::unique_ptr<ILQRSolverState<T, M, N>> ilqr_state =
             std::make_unique<ILQRSolverState<T, M, N>>(step_sizes().size());
-    // Everything after this works on the initial trajectory; if its rollout is not finite (NaN /
-    // inf in x0, u0 or the resulting states / cost) there is nothing valid to return.
+    // A reused solver must start with unscaled soft terms.
+    const auto &costs = Problem().GetCostUnion();
+    if (costs.GetConfig().initial_cost_limit > 0.0) {
+        for (const auto &term : costs.GetCostTerms()) {
+            term->ResetInitialScale();
+        }
+    }
+    // A nonfinite initial rollout leaves no valid trajectory to return.
     const State initial_state = Problem().GetModel()->PrepareInitialState(x0);
     if (!std::isfinite(InitTraj(initial_state, u0, ilqr_state.get()))) {
         assert(false && "ALILQRSolver: initial rollout must be finite and within the model input range");
@@ -56,12 +62,10 @@ void ALILQRSolver<T, M, N>::GenerateTrajectory(
         ILQRSolverState<T, M, N> *ilqr_state) {
     StopWatch stop_watch_total;
     stop_watch_total.start();
-    uint32_t derivative_time_microseconds = 0U;
-    uint32_t backward_time_microseconds = 0U;
-    uint32_t forward_time_microseconds = 0U;
-    uint32_t update_config_time_microseconds = 0U;
+    stats_ = {};
 
     const auto &cost_union = Problem().GetCostUnionPtr();
+    const double limit = cost_union->GetConfig().initial_cost_limit;
     max_penalty_ = 0.0;
     ilqr_state->status_ = SolverStatus::OCPUnsolved;
     int total_iters = 0;
@@ -70,6 +74,7 @@ void ALILQRSolver<T, M, N>::GenerateTrajectory(
     // Outer loop: augmented Lagrangian. Each outer iteration solves the unconstrained
     // problem for fixed multipliers / penalties, then updates them once.
     for (int outer = 0; outer < kMaxOuterIter_; ++outer) {
+        ++stats_.outer;
         bool need_to_recompute = true; // if to recompute derivatives
         bool inner_failed = false;
 
@@ -77,13 +82,28 @@ void ALILQRSolver<T, M, N>::GenerateTrajectory(
         // outer iteration, so every inner iLQR solve minimizes one fixed objective (changing it
         // after each accepted step would make the line search compare costs of different
         // problems). The cost of the current trajectory changes with it.
-        if (update_config_) {
+        const bool measure = outer == 0 && (collect_costs_ || limit > 0.0);
+        if (update_config_ || measure) {
             StopWatch stop_watch;
             stop_watch.start();
-            cost_union->UpdateConfig(ilqr_state->x_seq());
-            ilqr_state->cost_ =
-                    EvaluateTotalCost(ilqr_state->x_seq(), ilqr_state->u_seq());
-            update_config_time_microseconds +=
+            if (update_config_) {
+                cost_union->UpdateConfig(ilqr_state->x_seq());
+            }
+            if (measure) {
+                initial_costs_ = cost_union->SoftCosts(ilqr_state->x_seq(),
+                                                      ilqr_state->u_seq());
+                const auto &terms = cost_union->GetCostTerms();
+                if (limit > 0.0) {
+                    for (size_t i = 0; i < terms.size(); ++i) {
+                        terms[i]->ScaleFromInitialCost(initial_costs_[i], limit);
+                    }
+                }
+            }
+            if (update_config_ || limit > 0.0) {
+                ilqr_state->cost_ = EvaluateTotalCost(ilqr_state->x_seq(),
+                                                      ilqr_state->u_seq());
+            }
+            stats_.update_us +=
                     stop_watch.elapsed_microseconds();
         }
 
@@ -97,16 +117,18 @@ void ALILQRSolver<T, M, N>::GenerateTrajectory(
             StopWatch stop_watch;
             stop_watch.start();
             if (need_to_recompute) {
+                ++stats_.derivative_calls;
                 InitializeILQRSolverState(ilqr_state);
                 need_to_recompute = false;
             }
-            derivative_time_microseconds += stop_watch.elapsed_microseconds();
+            stats_.derivative_us += stop_watch.elapsed_microseconds();
 
             //--------------------------------------------------------------------------
             // STEP 2: Backward pass, compute optimal control law and cost-to-go
             stop_watch.start();
+            ++stats_.backward_calls;
             const bool backward_ok = BackwardProcess(ilqr_state);
-            backward_time_microseconds += stop_watch.elapsed_microseconds();
+            stats_.backward_us += stop_watch.elapsed_microseconds();
             if (!backward_ok) {
                 if (verbose_) {
                     cout << "EXIT inner loop: regularization failed\n";
@@ -138,6 +160,7 @@ void ALILQRSolver<T, M, N>::GenerateTrajectory(
             double ratio = 0.0;    // ratio of actual vs expected cost reduction
             double expected = 0.0; // expected cost reduction
             double new_cost = 0.0; // cost after forward pass
+            ++stats_.searches;
             const bool is_fwd_pass_done = ForwardProcess(x_old,
                                                          u_old,
                                                          &new_cost,
@@ -145,7 +168,7 @@ void ALILQRSolver<T, M, N>::GenerateTrajectory(
                                                          &expected,
                                                          &ratio,
                                                          ilqr_state);
-            forward_time_microseconds += stop_watch.elapsed_microseconds();
+            stats_.forward_us += stop_watch.elapsed_microseconds();
 
             ilqr_state->g_norm_ =
                     GetGradientNorm(ilqr_state->k_, ilqr_state->u_seq_);
@@ -226,26 +249,16 @@ void ALILQRSolver<T, M, N>::GenerateTrajectory(
     cost_union->EvaluateConstraints(ilqr_state->x_seq(), ilqr_state->u_seq());
     const double max_violation = cost_union->GetMaxViolation();
     // Stop the clock before printing, so console output is not counted as solve time.
-    const uint32_t total_time_microseconds =
+    const auto total_time_microseconds =
             stop_watch_total.elapsed_microseconds();
     total_iters_ = total_iters;
     solve_time_ms_ = total_time_microseconds / 1.0e3;
-    PrintSummary(max_violation,
-                 total_time_microseconds,
-                 derivative_time_microseconds,
-                 backward_time_microseconds,
-                 forward_time_microseconds,
-                 update_config_time_microseconds);
+    PrintSummary(max_violation, total_time_microseconds);
 }
 
 template<typename T, unsigned int M, unsigned int N>
 void ALILQRSolver<T, M, N>::PrintSummary(
-        double max_violation,
-        std::uint32_t total_time_microseconds,
-        std::uint32_t derivative_time_microseconds,
-        std::uint32_t backward_time_microseconds,
-        std::uint32_t forward_time_microseconds,
-        std::uint32_t update_config_time_microseconds) const {
+        double max_violation, std::uint64_t total_time_microseconds) const {
     if (!print_summary_) {
         return;
     }
@@ -265,16 +278,16 @@ void ALILQRSolver<T, M, N>::PrintSummary(
     }
     cout << "AL-iLQR total time : " << total_time_microseconds / 1.0e3 << "ms\n"
          << "calc Gradient and Hessian : "
-         << derivative_time_microseconds / 1.0e3 << "ms\n"
-         << "backward process : " << backward_time_microseconds / 1.0e3
+         << stats_.derivative_us / 1.0e3 << "ms\n"
+         << "backward process : " << stats_.backward_us / 1.0e3
          << "ms\n"
-         << "forward process : " << forward_time_microseconds / 1.0e3 << "ms\n"
+         << "forward process : " << stats_.forward_us / 1.0e3 << "ms\n"
          << "update boundary, ref_points, ref_angle etc :"
-         << update_config_time_microseconds / 1.0e3 << "ms\n"
+         << stats_.update_us / 1.0e3 << "ms\n"
          << "unknown consumption : "
          << (total_time_microseconds -
-             (derivative_time_microseconds + backward_time_microseconds +
-              forward_time_microseconds + update_config_time_microseconds)) /
+             (stats_.derivative_us + stats_.backward_us +
+              stats_.forward_us + stats_.update_us)) /
                     1.0e3
          << "ms\n";
 }
@@ -341,7 +354,7 @@ bool ALILQRSolver<T, M, N>::ForwardProcess(
         double *dcost,
         double *expected,
         double *ratio,
-        ILQRSolverState<T, M, N> *ilqr_state) const {
+        ILQRSolverState<T, M, N> *ilqr_state) {
     bool is_fwd_pass_done = false;
     double alpha = 1.0;
     double gamma = 0.5;
@@ -351,6 +364,7 @@ bool ALILQRSolver<T, M, N>::ForwardProcess(
             u_plu_seq_feedforward[j] += ilqr_state->k_[j] * alpha;
         }
 
+        ++stats_.trials;
         *new_cost = RollOut(ilqr_state->x0_, u_plu_seq_feedforward, ilqr_state);
         // A trial whose state, control or cost is not finite is rejected explicitly (it used to
         // be rejected only because comparisons with NaN are false).
