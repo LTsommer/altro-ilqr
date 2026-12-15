@@ -1512,7 +1512,7 @@ const SpeedLimitBySConstraint::Projection *SpeedLimitBySConstraint::Project(
         const double denom = std::max(0.1, 1.0 - frame.curvature * l);
         s += (tangent.x * dx + tangent.y * dy) / denom;
         local = std::fabs(s - previous.s) < kMaxLocalShift && s >= 0.0 &&
-                s <= fcs_->GetSlength();
+                s <= fcs_->s_length();
     }
     if (!local) {
         Vec2d sl;

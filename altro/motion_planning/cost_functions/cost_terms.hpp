@@ -201,9 +201,9 @@ public:
     explicit HeadingCostFunc(const CostTermConfig &config,
                              std::vector<double> headings = {});
 
-    std::size_t Searches() const { return searches_; }
-    std::size_t SegmentChecks() const { return segment_checks_; }
-    std::size_t CacheHits() const { return hits_; }
+    std::size_t searches() const { return searches_; }
+    std::size_t segment_checks() const { return segment_checks_; }
+    std::size_t cache_hits() const { return hits_; }
     std::string GetName() const override { return "HeadingCostFunc"; }
     std::type_index GetTypeIndex() const override { return typeid(HeadingCostFunc); }
 
@@ -270,7 +270,7 @@ public:
     }
 
     void UpdateConfig(const CostTermConfig &config) override {
-        SetHorizon(config.steps.size());
+        set_horizon(config.steps.size());
         if constexpr (Axis == RoadAxis::Lateral) {
             factors_ = config.ref_factors;
         } else {

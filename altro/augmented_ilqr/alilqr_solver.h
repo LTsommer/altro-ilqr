@@ -23,7 +23,7 @@ public:
     ALILQRSolver(const ALILQRSolver &) = delete;
     ALILQRSolver &operator=(const ALILQRSolver &) = delete;
 
-    const OCPInterface<T, M, N> &Problem() const { return *problem_; }
+    const OCPInterface<T, M, N> &problem() const { return *problem_; }
 
     // Returned by value: returning a reference to a temporary was a dangling reference.
     static Controls GenerateNominalControlSeq(int steps) {
@@ -32,7 +32,7 @@ public:
 
     [[maybe_unused]]
     void AddCostFuncs(const CostTermConfig &config) {
-        problem_->SetConfig(config);
+        problem_->set_config(config);
     }
 
     void Solve(const State &x0,
@@ -40,31 +40,31 @@ public:
                States &x_res_seq,
                Controls &u_res_seq);
 
-    void CollectInitialCosts(bool enable) { collect_costs_ = enable; }
-    const std::vector<double> &InitialCosts() const { return initial_costs_; }
+    void set_collect_initial_costs(bool enable) { collect_costs_ = enable; }
+    const std::vector<double> &initial_costs() const { return initial_costs_; }
 
-    void SetTimer(const bool use_timer) { use_timer_ = use_timer; }
+    void set_use_timer(const bool use_timer) { use_timer_ = use_timer; }
 
-    double GetMaxViolation() const;
+    double max_violation() const;
 
-    SolverStatus GetSolverStatus() { return status_; }
+    SolverStatus solver_status() { return status_; }
 
     void ShowSolverState() const;
 
-    void SetUpdateConfig(const bool update) { update_config_ = update; }
+    void set_update_config(const bool update) { update_config_ = update; }
 
     // Per-iteration console logs (off by default: console output is slow and would distort
     // timing). The end-of-solve summary is printed after the clock stops; turn it off with
-    // SetPrintSummary(false).
-    void SetVerbose(const bool verbose) { verbose_ = verbose; }
+    // set_print_summary(false).
+    void set_verbose(const bool verbose) { verbose_ = verbose; }
 
-    void SetPrintSummary(const bool print) { print_summary_ = print; }
+    void set_print_summary(const bool print) { print_summary_ = print; }
 
-    bool Verbose() const { return verbose_; }
+    bool verbose() const { return verbose_; }
 
     // Legacy count omits inner-loop exits via break. Use backward_calls
     // for the number of attempted backward passes, including those exits.
-    int TotalIterations() const { return total_iters_; }
+    int total_iterations() const { return total_iters_; }
 
     struct SolveStats {
         std::uint64_t derivative_us = 0;
@@ -77,9 +77,9 @@ public:
         int searches = 0;
         int trials = 0;
     };
-    const SolveStats &Stats() const { return stats_; }
+    const SolveStats &stats() const { return stats_; }
 
-    double SolveTimeMs() const { return solve_time_ms_; }
+    double solve_time_ms() const { return solve_time_ms_; }
 
 private:
     double InitTraj(const State &x_0,

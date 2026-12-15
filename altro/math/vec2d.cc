@@ -50,7 +50,7 @@ double Vec2d::InnerProd(const Vec2d &other) const {
 [cos, -sin;
  sin, cos]
 */
-Vec2d Vec2d::rotate(const double angle) const {
+Vec2d Vec2d::Rotate(const double angle) const {
     return Vec2d(x_ * cos(angle) - y_ * sin(angle),
                  x_ * sin(angle) + y_ * cos(angle));
 }

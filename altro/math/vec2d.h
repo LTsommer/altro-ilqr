@@ -60,7 +60,7 @@ public:
     double InnerProd(const Vec2d &other) const;
 
     //! rotate the vector by angle.
-    Vec2d rotate(const double angle) const;
+    Vec2d Rotate(const double angle) const;
 
     //! rotate the vector itself by angle.
     void SelfRotate(const double angle);

@@ -30,8 +30,8 @@ public:
                          Eigen::Ref<MatrixLXX> lxx,
                          Eigen::Ref<MatrixLUU> luu,
                          Eigen::Ref<MatrixLXU> lxu) const = 0;
-    int GetStateDim() const { return M; }
-    int GetControlDim() const { return N; }
+    int state_dim() const { return M; }
+    int control_dim() const { return N; }
 };
 
 // start from t(0), end at t(N) if there u(0) ... u(N-1)
@@ -49,7 +49,7 @@ public:
         const double local = factors_.empty() ? 1.0 : factors_.at(step);
         return base_weight_ * local * initial_scale_;
     }
-    double InitialScale() const { return initial_scale_; }
+    double initial_scale() const { return initial_scale_; }
     void ResetInitialScale() { initial_scale_ = 1.0; }
     void ScaleFromInitialCost(double value, double limit) {
         initial_scale_ = limit > 0.0 && value > limit ? limit / value : 1.0;
@@ -57,7 +57,7 @@ public:
 
     virtual ~CostFunc() = default;
 
-    void SetHorizon(const int &step) { horizon = step; }
+    void set_horizon(const int &step) { horizon = step; }
 
     // Called when the solver re-anchors the problem to the current trajectory
     // (reference points, heading, boundaries). Must be virtual to reach derived terms.

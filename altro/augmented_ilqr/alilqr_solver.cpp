@@ -22,14 +22,14 @@ void ALILQRSolver<T, M, N>::Solve(const State &x0,
     std::unique_ptr<ILQRSolverState<T, M, N>> ilqr_state =
             std::make_unique<ILQRSolverState<T, M, N>>(step_sizes().size());
     // A reused solver must start with unscaled soft terms.
-    const auto &costs = Problem().GetCostUnion();
-    if (costs.GetConfig().initial_cost_limit > 0.0) {
-        for (const auto &term : costs.GetCostTerms()) {
+    const auto &costs = problem().cost_union();
+    if (costs.config().initial_cost_limit > 0.0) {
+        for (const auto &term : costs.cost_terms()) {
             term->ResetInitialScale();
         }
     }
     // A nonfinite initial rollout leaves no valid trajectory to return.
-    const State initial_state = Problem().GetModel()->PrepareInitialState(x0);
+    const State initial_state = problem().model()->PrepareInitialState(x0);
     if (!std::isfinite(InitTraj(initial_state, u0, ilqr_state.get()))) {
         assert(false && "ALILQRSolver: initial rollout must be finite and within the model input range");
         std::abort();
@@ -63,11 +63,11 @@ template<typename T, unsigned int M, unsigned int N>
 void ALILQRSolver<T, M, N>::GenerateTrajectory(
         ILQRSolverState<T, M, N> *ilqr_state) {
     StopWatch stop_watch_total;
-    stop_watch_total.start();
+    stop_watch_total.Start();
     stats_ = {};
 
-    const auto &cost_union = Problem().GetCostUnionPtr();
-    const double limit = cost_union->GetConfig().initial_cost_limit;
+    const auto &cost_union = problem().cost_union_ptr();
+    const double limit = cost_union->config().initial_cost_limit;
     max_penalty_ = 0.0;
     ilqr_state->status_ = SolverStatus::OCPUnsolved;
     int total_iters = 0;
@@ -87,14 +87,14 @@ void ALILQRSolver<T, M, N>::GenerateTrajectory(
         const bool measure = outer == 0 && (collect_costs_ || limit > 0.0);
         if (update_config_ || measure) {
             StopWatch stop_watch;
-            stop_watch.start();
+            stop_watch.Start();
             if (update_config_) {
                 cost_union->UpdateConfig(ilqr_state->x_seq());
             }
             if (measure) {
                 initial_costs_ = cost_union->SoftCosts(ilqr_state->x_seq(),
                                                       ilqr_state->u_seq());
-                const auto &terms = cost_union->GetCostTerms();
+                const auto &terms = cost_union->cost_terms();
                 if (limit > 0.0) {
                     for (size_t i = 0; i < terms.size(); ++i) {
                         terms[i]->ScaleFromInitialCost(initial_costs_[i], limit);
@@ -106,7 +106,7 @@ void ALILQRSolver<T, M, N>::GenerateTrajectory(
                                                       ilqr_state->u_seq());
             }
             stats_.update_us +=
-                    stop_watch.elapsed_microseconds();
+                    stop_watch.ElapsedMicroseconds();
         }
 
         // Inner loop: plain iLQR on the current augmented Lagrangian.
@@ -115,20 +115,20 @@ void ALILQRSolver<T, M, N>::GenerateTrajectory(
             //--------------------------------------------------------------------------
             // STEP 1: Differentiate dynamics and cost along new trajectory
             StopWatch stop_watch;
-            stop_watch.start();
+            stop_watch.Start();
             if (need_to_recompute) {
                 ++stats_.derivative_calls;
                 InitializeILQRSolverState(ilqr_state);
                 need_to_recompute = false;
             }
-            stats_.derivative_us += stop_watch.elapsed_microseconds();
+            stats_.derivative_us += stop_watch.ElapsedMicroseconds();
 
             //--------------------------------------------------------------------------
             // STEP 2: Backward pass, compute optimal control law and cost-to-go
-            stop_watch.start();
+            stop_watch.Start();
             ++stats_.backward_calls;
             const bool backward_ok = BackwardProcess(ilqr_state);
-            stats_.backward_us += stop_watch.elapsed_microseconds();
+            stats_.backward_us += stop_watch.ElapsedMicroseconds();
             if (!backward_ok) {
                 if (verbose_) {
                     cout << "EXIT inner loop: regularization failed\n";
@@ -155,7 +155,7 @@ void ALILQRSolver<T, M, N>::GenerateTrajectory(
             //--------------------------------------------------------------------------
             // STEP 3: Forward pass / line-search to find new control sequence,
             // trajectory, cost
-            stop_watch.start();
+            stop_watch.Start();
             double dcost = 0.0;    // cost decrease
             double ratio = 0.0;    // ratio of actual vs expected cost reduction
             double expected = 0.0; // expected cost reduction
@@ -166,7 +166,7 @@ void ALILQRSolver<T, M, N>::GenerateTrajectory(
                                                          &expected,
                                                          &ratio,
                                                          ilqr_state);
-            stats_.forward_us += stop_watch.elapsed_microseconds();
+            stats_.forward_us += stop_watch.ElapsedMicroseconds();
 
             ilqr_state->g_norm_ =
                     GetGradientNorm(ilqr_state->k_, ilqr_state->u_seq_);
@@ -195,7 +195,7 @@ void ALILQRSolver<T, M, N>::GenerateTrajectory(
         // the dual update below uses, instead of the last rejected line-search trial).
         cost_union->EvaluateConstraints(ilqr_state->x_seq(),
                                         ilqr_state->u_seq());
-        const double max_violation = cost_union->GetMaxViolation();
+        const double max_violation = cost_union->max_violation();
         if (verbose_) {
             cout << "AL outer iter " << outer
                  << ": max_violation = " << max_violation
@@ -245,10 +245,10 @@ void ALILQRSolver<T, M, N>::GenerateTrajectory(
         cost_union->UpdateConfig(ilqr_state->x_seq());
     }
     cost_union->EvaluateConstraints(ilqr_state->x_seq(), ilqr_state->u_seq());
-    const double max_violation = cost_union->GetMaxViolation();
+    const double max_violation = cost_union->max_violation();
     // Stop the clock before printing, so console output is not counted as solve time.
     const auto total_time_microseconds =
-            stop_watch_total.elapsed_microseconds();
+            stop_watch_total.ElapsedMicroseconds();
     total_iters_ = total_iters;
     solve_time_ms_ = total_time_microseconds / 1.0e3;
     PrintSummary(max_violation, total_time_microseconds);
@@ -261,16 +261,16 @@ void ALILQRSolver<T, M, N>::PrintSummary(
         return;
     }
 
-    const auto &cost_union = Problem().GetCostUnionPtr();
+    const auto &cost_union = problem().cost_union_ptr();
     cout << "Solver Status : ";
     ShowSolverState();
     cout << "total iLQR iterations : " << total_iters_ << "\n";
     cout << "max_violation : " << max_violation << "\n";
-    for (const auto &cons_ptr : cost_union->GetImmutableEqConstraints()) {
+    for (const auto &cons_ptr : cost_union->immutable_eq_constraints()) {
         cout << "  " << cons_ptr->GetName()
              << " max violation : " << cons_ptr->GetMaxViolation() << "\n";
     }
-    for (const auto &cons_ptr : cost_union->GetImmutableIneqConstraints()) {
+    for (const auto &cons_ptr : cost_union->immutable_ineq_constraints()) {
         cout << "  " << cons_ptr->GetName()
              << " max violation : " << cons_ptr->GetMaxViolation() << "\n";
     }
@@ -293,7 +293,7 @@ void ALILQRSolver<T, M, N>::PrintSummary(
 template<typename T, unsigned int M, unsigned int N>
 double ALILQRSolver<T, M, N>::EvaluateTotalCost(const States &x,
                                                 const Controls &u) const {
-    const auto &problem = Problem();
+    const auto &problem = this->problem();
     double total_cost = 0.0;
     const uint32_t step_nums = step_sizes_.size();
     for (int t = 0; t < static_cast<int>(step_nums); ++t) {
@@ -305,13 +305,13 @@ double ALILQRSolver<T, M, N>::EvaluateTotalCost(const States &x,
 
 template<typename T, unsigned M, unsigned N>
 void ALILQRSolver<T, M, N>::UpdateDualsAndPenalties() const {
-    const auto &cost_union = Problem().GetCostUnionPtr();
-    for (auto &cons_ptr : cost_union->GetEqConstraints()) {
+    const auto &cost_union = problem().cost_union_ptr();
+    for (auto &cons_ptr : cost_union->eq_constraints()) {
         cons_ptr->UpdateDual();
         cons_ptr->UpdatePenalty();
     }
 
-    for (auto &cons_ptr : cost_union->GetIneqConstraints()) {
+    for (auto &cons_ptr : cost_union->ineq_constraints()) {
         cons_ptr->UpdateDual();
         cons_ptr->UpdatePenalty();
     }
@@ -319,13 +319,13 @@ void ALILQRSolver<T, M, N>::UpdateDualsAndPenalties() const {
 
 template<typename T, unsigned M, unsigned N>
 bool ALILQRSolver<T, M, N>::AnyPenaltyAtMax() const {
-    const auto &cost_union = Problem().GetCostUnionPtr();
-    for (const auto &cons_ptr : cost_union->GetImmutableEqConstraints()) {
+    const auto &cost_union = problem().cost_union_ptr();
+    for (const auto &cons_ptr : cost_union->immutable_eq_constraints()) {
         if (cons_ptr->AnyPenaltyAtMax()) {
             return true;
         }
     }
-    for (const auto &cons_ptr : cost_union->GetImmutableIneqConstraints()) {
+    for (const auto &cons_ptr : cost_union->immutable_ineq_constraints()) {
         if (cons_ptr->AnyPenaltyAtMax()) {
             return true;
         }
@@ -335,11 +335,11 @@ bool ALILQRSolver<T, M, N>::AnyPenaltyAtMax() const {
 
 template<typename T, unsigned M, unsigned N>
 void ALILQRSolver<T, M, N>::UpdateConvergenceState() {
-    const auto &cost_union = Problem().GetCostUnionPtr();
-    for (const auto &cons_ptr : cost_union->GetImmutableEqConstraints()) {
+    const auto &cost_union = problem().cost_union_ptr();
+    for (const auto &cons_ptr : cost_union->immutable_eq_constraints()) {
         max_penalty_ = std::max(max_penalty_, cons_ptr->GetMaxPenalty());
     }
-    for (const auto &cons_ptr : cost_union->GetImmutableIneqConstraints()) {
+    for (const auto &cons_ptr : cost_union->immutable_ineq_constraints()) {
         max_penalty_ = std::max(max_penalty_, cons_ptr->GetMaxPenalty());
     }
 }
@@ -415,8 +415,8 @@ double ALILQRSolver<T, M, N>::RollOut(
     auto &x_new = ilqr_state->trial_x_seq_;
     auto &u = ilqr_state->trial_u_seq_;
     double total_cost = 0;
-    const auto &problem = Problem();
-    const auto &model = problem.GetModel();
+    const auto &problem = this->problem();
+    const auto &model = problem.model();
 
     State x_curr = x0;
     Control u_curr;
@@ -593,8 +593,8 @@ double ALILQRSolver<T, M, N>::GetGradientNorm(const VecUs &l,
 }
 
 template<typename T, unsigned M, unsigned N>
-double ALILQRSolver<T, M, N>::GetMaxViolation() const {
-    return Problem().GetCostUnionPtr()->GetMaxViolation();
+double ALILQRSolver<T, M, N>::max_violation() const {
+    return problem().cost_union_ptr()->max_violation();
 }
 
 template<typename T, unsigned M, unsigned N>
@@ -604,7 +604,7 @@ void ALILQRSolver<T, M, N>::InitializeILQRSolverState(
     const States &x = ilqr_state->x_seq();
     const Controls &u = ilqr_state->u_seq();
     CalcKinematicsDerivatives(x, u, &(ilqr_state->fx_), &(ilqr_state->fu_));
-    const auto &cost_union = Problem().GetCostUnionPtr();
+    const auto &cost_union = problem().cost_union_ptr();
     for (int t = 0; t < static_cast<int>(step_nums); ++t) {
         // Refresh the constraint residuals at the nominal point. The derivative
         // pass reads these cached values when selecting active penalties.
@@ -628,8 +628,8 @@ void ALILQRSolver<T, M, N>::InitializeILQRSolverState(
                 ilqr_state->cxu_[t]);
     }
     cost_union->CalcTerminalCostToGo(x[step_nums]);
-    ilqr_state->Vx_[step_nums] = cost_union->GetFinalCostToGoGradient();
-    ilqr_state->Vxx_[step_nums] = cost_union->GetFinalCostToGoHessian();
+    ilqr_state->Vx_[step_nums] = cost_union->final_cost_to_go_gradient();
+    ilqr_state->Vxx_[step_nums] = cost_union->final_cost_to_go_hessian();
 }
 
 template<typename T, unsigned int M, unsigned int N>
@@ -638,7 +638,7 @@ void ALILQRSolver<T, M, N>::CalcKinematicsDerivatives(const States &x,
                                                       MatrixLXXs *f_x,
                                                       MatrixLXUs *f_u) const {
     const uint32_t step_nums = step_sizes().size();
-    const auto &model = Problem().GetModel();
+    const auto &model = problem().model();
     for (int t = 0; t < static_cast<int>(step_nums); t++) {
         model->Jacobians(x[t], u[t], step_sizes_[t], (*f_x)[t], (*f_u)[t]);
     }

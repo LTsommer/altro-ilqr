@@ -22,7 +22,7 @@ bool BuildQuadraticCost(const MotionCosts &costs,
                         QuadraticCost &cost) {
     MotionModel::MatrixHZ H = MotionModel::MatrixHZ::Zero();
     MotionModel::MatrixZ g = MotionModel::MatrixZ::Zero();
-    for (const auto &term : costs.GetCostTerms()) {
+    for (const auto &term : costs.cost_terms()) {
         MotionModel::MatrixZ gradient;
         gradient.setZero();
         term->Gradient(step,
@@ -89,7 +89,7 @@ bool BuildLinearConstraints(const MotionCosts &costs,
         // EvaluateTrajectory() still projects every trial at its actual position.
         auto &cap = rows[speed_row];
         const double limit = x(mVel) - cap.g;
-        if ((has_velocity_bounds && limit < costs.GetConfig().vel_min) ||
+        if ((has_velocity_bounds && limit < costs.config().vel_min) ||
             (step == 0 && cap.g > 0)) {
             std::cerr << "Inconsistent speed cap at stage " << step
                       << ", limit=" << std::to_string(limit) << '\n';
@@ -120,11 +120,11 @@ bool BuildQuadraticSubproblem(const MotionModel &model,
                               const MotionModel::Controls &u_seq,
                               OCPQP &qp) {
     if (x_seq.size() != u_seq.size() + 1 ||
-        u_seq.size() != costs.GetConfig().steps.size()) {
+        u_seq.size() != costs.config().steps.size()) {
         std::cerr << "Invalid trajectory dimensions for QP construction\n";
         return false;
     }
-    const auto &terms = costs.GetImmutableIneqConstraints();
+    const auto &terms = costs.immutable_ineq_constraints();
     const bool has_velocity_bounds =
             std::any_of(terms.begin(), terms.end(), [](const auto &term) {
                 return term->GetTypeIndex() == typeid(VelConstraint);
@@ -139,7 +139,7 @@ bool BuildQuadraticSubproblem(const MotionModel &model,
         const auto &u = terminal ? zero : u_seq[t];
         auto &stage = problem[t];
         if (!terminal) {
-            const double dt = costs.GetConfig().steps[t];
+            const double dt = costs.config().steps[t];
             MotionModel::A fx;
             MotionModel::B fu;
             model.Jacobians(x, u, dt, fx, fu);

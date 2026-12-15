@@ -92,7 +92,7 @@ public:
         solver_.reset(
                 new ALILQRSolver<T, M, N>(std::move(ocp_interface), steps));
         // ALTRO prints the combined summary after both clocks have stopped.
-        solver_->SetPrintSummary(false);
+        solver_->set_print_summary(false);
     };
 
     virtual ~ALTROSolver() = default;
@@ -103,26 +103,26 @@ public:
                                   States &x_res_seq,
                                   Controls &u_res_seq) {
         StopWatch timer;
-        timer.start();
+        timer.Start();
         working_set_ = {};
         States alilqr_x;
         Controls alilqr_u;
         solver_->Solve(x0, u0, alilqr_x, alilqr_u);
-        const double alilqr_violation = solver_->GetMaxViolation();
+        const double alilqr_violation = solver_->max_violation();
         StopWatch proj_timer;
-        proj_timer.start();
+        proj_timer.Start();
         // Polishing is a local correction: from a trajectory still far from feasible, projecting
         // onto the linearized constraints can change it a lot and raise the cost, so it only
         // runs once AL-iLQR is close.
         const bool project = alilqr_violation < projection_trigger_;
         const auto projection = Polish(alilqr_x, alilqr_u, project);
-        const double proj_ms = proj_timer.elapsed_microseconds() / 1.0e3;
+        const double proj_ms = proj_timer.ElapsedMicroseconds() / 1.0e3;
         x_res_seq = alilqr_x;
         u_res_seq = alilqr_u;
-        solver_->Problem().GetCostUnionPtr()->EvaluateConstraints(x_res_seq,
+        solver_->problem().cost_union_ptr()->EvaluateConstraints(x_res_seq,
                                                                   u_res_seq);
         const double dyn_residual = MaxDynamicsResidual(x_res_seq, u_res_seq);
-        const double total_ms = timer.elapsed_microseconds() / 1.0e3;
+        const double total_ms = timer.ElapsedMicroseconds() / 1.0e3;
 
         PrintSummary(alilqr_violation,
                      project,
@@ -138,20 +138,20 @@ public:
 
     void SetCostReport(bool enabled) {
         report_costs_ = enabled;
-        solver_->CollectInitialCosts(enabled);
+        solver_->set_collect_initial_costs(enabled);
     }
 
-    const auto &AlStats() const { return solver_->Stats(); }
+    const auto &al_stats() const { return solver_->stats(); }
 
-    bool ReferenceMatched() const { return check_.matched; }
+    bool reference_matched() const { return check_.matched; }
 
-    const CostUnionType &Costs() const {
-        return solver_->Problem().GetCostUnion();
+    const CostUnionType &costs() const {
+        return solver_->problem().cost_union();
     }
 
-    void SetVerbose(const bool verbose) { solver_->SetVerbose(verbose); }
+    void set_verbose(const bool verbose) { solver_->set_verbose(verbose); }
 
-    void SetPrintSummary(bool print) { print_summary_ = print; }
+    void set_print_summary(bool print) { print_summary_ = print; }
 
     // During polishing, satisfied constraints whose first-order distance to the boundary
     // (g / |grad g|, in z-space) is below this value are held in place.
@@ -163,16 +163,16 @@ public:
     void UsePredictiveActiveSet() { predictive_ = true; }
 
     // Polishing runs only when the AL-iLQR violation is below this value.
-    void SetProjectionTrigger(const double violation) {
+    void set_projection_trigger(const double violation) {
         projection_trigger_ = violation;
     }
 
-    void SetProjectionMethod(altro::ProjectionMethod method) {
+    void set_projection_method(altro::ProjectionMethod method) {
         projection_method_ = method;
     }
 
-    void SetUpdateConfig(const bool update) {
-        solver_->SetUpdateConfig(update);
+    void set_update_config(const bool update) {
+        solver_->set_update_config(update);
         check_reference_ = update;
     }
 
@@ -180,44 +180,44 @@ public:
                                Controls &u,
                                std::unordered_map<std::string, vector<double>>
                                        &violation_record) const {
-        const auto &cost_union = solver_->Problem().GetCostUnionPtr();
+        const auto &cost_union = solver_->problem().cost_union_ptr();
         vector<double> violations;
-        violations.reserve((cost_union->GetImmutableEqConstraints().size() +
-                            cost_union->GetImmutableIneqConstraints().size()) *
+        violations.reserve((cost_union->immutable_eq_constraints().size() +
+                            cost_union->immutable_ineq_constraints().size()) *
                            steps_num_);
         int rows = 0;
-        for (const auto &cons_ptr : cost_union->GetImmutableEqConstraints()) {
+        for (const auto &cons_ptr : cost_union->immutable_eq_constraints()) {
             vector<double> vio;
             vio.reserve(steps_num_);
             std::cout << cons_ptr->GetName() << "\n";
             for (int t = 0; t < steps_num_; ++t) {
                 bool success = cons_ptr->Evaluate(t, x[t], u[t]);
                 if (success) {
-                    double violation = cons_ptr->ConsVal();
+                    double violation = cons_ptr->constraint_value();
                     violations.emplace_back(violation);
                     vio.emplace_back(violation);
                 }
             }
             std::string name =
-                    cost_union->GetTypeNames().at(cons_ptr->GetTypeIndex());
+                    cost_union->type_names().at(cons_ptr->GetTypeIndex());
             violation_record[name] = vio;
             ++rows;
         }
 
-        for (const auto &cons_ptr : cost_union->GetImmutableIneqConstraints()) {
+        for (const auto &cons_ptr : cost_union->immutable_ineq_constraints()) {
             vector<double> vio;
             vio.reserve(steps_num_);
             std::cout << cons_ptr->GetName() << "\n";
             for (int t = 0; t < steps_num_; ++t) {
                 bool success = cons_ptr->Evaluate(t, x[t], u[t]);
                 if (success) {
-                    double violation = cons_ptr->ConsVal();
+                    double violation = cons_ptr->constraint_value();
                     violations.emplace_back(violation);
                     vio.emplace_back(violation);
                 }
             }
             std::string name =
-                    cost_union->GetTypeNames().at(cons_ptr->GetTypeIndex());
+                    cost_union->type_names().at(cons_ptr->GetTypeIndex());
             violation_record[name] = vio;
             ++rows;
         }
@@ -261,7 +261,7 @@ private:
     // regularization. The linear term comes only from the active rows.
     std::vector<StageQuadratic> BuildCostHessian(const States &x,
                                                 const Controls &u) const {
-        const auto &cost_union = solver_->Problem().GetCostUnionPtr();
+        const auto &cost_union = solver_->problem().cost_union_ptr();
         std::vector<StageQuadratic> h(steps_num_ + 1);
         double diag_sum = 0.0;
         for (int t = 0; t <= steps_num_; ++t) {
@@ -271,7 +271,7 @@ private:
             h[t].Qux.setZero();
             h[t].qx.setZero();
             h[t].qu.setZero();
-            for (const auto &ct : cost_union->GetCostTerms()) {
+            for (const auto &ct : cost_union->cost_terms()) {
                 MatrixLXX cur_lxx = MatrixLXX::Zero();
                 MatrixLUU cur_luu = MatrixLUU::Zero();
                 MatrixLXU cur_lxu = MatrixLXU::Zero();
@@ -304,7 +304,7 @@ private:
     // for inequalities. This is what the solver reports and what the line search compares.
     double MaxConstraintViolation(const States &x, const Controls &u,
                                   bool record = false) {
-        auto &cost_union = solver_->Problem().GetCostUnionPtr();
+        auto &cost_union = solver_->problem().cost_union_ptr();
         double v = 0.0;
         if (record) {
             check_.worst = "none";
@@ -324,14 +324,14 @@ private:
         };
         for (int t = 0; t <= steps_num_; ++t) {
             const Control u_t = t < steps_num_ ? u[t] : Control::Zero();
-            for (auto &c : cost_union->GetEqConstraints()) {
+            for (auto &c : cost_union->eq_constraints()) {
                 if (c->Evaluate(t, x[t], u_t)) {
-                    count(std::fabs(c->ConsVal()), c, t);
+                    count(std::fabs(c->constraint_value()), c, t);
                 }
             }
-            for (auto &c : cost_union->GetIneqConstraints()) {
+            for (auto &c : cost_union->ineq_constraints()) {
                 if (c->Evaluate(t, x[t], u_t)) {
-                    count(c->ConsVal(), c, t);
+                    count(c->constraint_value(), c, t);
                 }
             }
         }
@@ -339,7 +339,7 @@ private:
     }
 
     double MaxDynamicsResidual(const States &x, const Controls &u) const {
-        const auto &model = solver_->Problem().GetModel();
+        const auto &model = solver_->problem().model();
         double v = 0.0;
         for (int t = 0; t < steps_num_; ++t) {
             v = std::max(
@@ -355,25 +355,25 @@ private:
     // Keep feasible rows as candidates only for predictive selection.
     std::vector<ActiveRow> CollectActiveRows(const States &x,
                                              const Controls &u) const {
-        auto &cost_union = solver_->Problem().GetCostUnionPtr();
+        auto &cost_union = solver_->problem().cost_union_ptr();
         std::vector<ActiveRow> rows;
         const size_t per_stage = predictive_
-                ? 2 * cost_union->GetImmutableIneqConstraints().size() +
-                  cost_union->GetImmutableEqConstraints().size()
+                ? 2 * cost_union->immutable_ineq_constraints().size() +
+                  cost_union->immutable_eq_constraints().size()
                 : 4;
         rows.reserve(per_stage * (steps_num_ + 1));
         RawConstraintRows<T, M, N> raw;
         for (int t = 0; t <= steps_num_; ++t) {
             const Control u_t = t < steps_num_ ? u[t] : Control::Zero();
-            for (auto &c : cost_union->GetEqConstraints()) {
+            for (auto &c : cost_union->eq_constraints()) {
                 if (!c->Evaluate(t, x[t], u_t)) {
                     continue;
                 }
                 c->Gradient(t, x[t], u_t);
-                rows.push_back({t, c->ConsVal(), c->GradientX(),
-                                c->GradientU(), false});
+                rows.push_back({t, c->constraint_value(), c->gradient_x(),
+                                c->gradient_u(), false});
             }
-            for (auto &c : cost_union->GetIneqConstraints()) {
+            for (auto &c : cost_union->ineq_constraints()) {
                 if (!c->Evaluate(t, x[t], u_t)) {
                     continue;
                 }
@@ -390,10 +390,10 @@ private:
                             rows.push_back({t, std::max(r.g, 0.0), r.gx, r.gu, false});
                         }
                     }
-                } else if (c->ConsVal() > kTol) {
+                } else if (c->constraint_value() > kTol) {
                     c->Gradient(t, x[t], u_t);
-                    rows.push_back({t, c->ConsVal(), c->GradientX(),
-                                    c->GradientU(), false});
+                    rows.push_back({t, c->constraint_value(), c->gradient_x(),
+                                    c->gradient_u(), false});
                 }
             }
         }
@@ -409,7 +409,7 @@ private:
                  const double alpha,
                  States &x_new,
                  Controls &u_new) const {
-        const auto &model = solver_->Problem().GetModel();
+        const auto &model = solver_->problem().model();
         x_new.resize(steps_num_ + 1);
         u_new.resize(steps_num_);
         x_new[0] = x[0];
@@ -447,7 +447,7 @@ private:
     ProjectionResult Polish(States &x, Controls &u, bool project) {
         using Status = altro::ProjectionStatus;
         check_ = {};
-        auto &costs = *solver_->Problem().GetCostUnionPtr();
+        auto &costs = *solver_->problem().cost_union_ptr();
         int used = 0;
         double previous = std::numeric_limits<double>::infinity();
         for (;;) {
@@ -471,7 +471,7 @@ private:
             if (check_.corrections == 0) {
                 check_.first_fresh = check_.fresh;
             }
-            if (solver_->Verbose()) {
+            if (solver_->verbose()) {
                 std::cout << "Projection after rematch " << check_.corrections
                           << ": " << check_.frozen << " -> " << check_.fresh
                           << " " << check_.worst << " " << check_.stage << "\n";
@@ -509,13 +509,13 @@ private:
         double delta = kDampingInit;
         int accepted_steps = 0;
         double v_prev = std::numeric_limits<double>::infinity();
-        const auto &model = solver_->Problem().GetModel();
+        const auto &model = solver_->problem().model();
         std::vector<altro::LinearDynamics<T, M, N>> dynamics;
         dynamics.reserve(steps_num_);
 
         for (int iter = 0; iter < budget; ++iter) {
             const double v = MaxConstraintViolation(x, u);
-            if (solver_->Verbose()) {
+            if (solver_->verbose()) {
                 std::cout << "ALTRO projection iter " << iter
                      << ": max violation = " << v << "\n";
             }
@@ -525,7 +525,7 @@ private:
             // Conflicting rows: the steps converge to a least-squares compromise and stop
             // making progress.
             if (v > (1.0 - kMinProjectionProgress) * v_prev) {
-                if (solver_->Verbose()) {
+                if (solver_->verbose()) {
                     std::cout << "ALTRO projection: violation stalled, stop\n";
                 }
                 return {ProjectionStatus::Stalled, accepted_steps};
@@ -549,7 +549,7 @@ private:
                 const auto before = working_set_;
                 const auto direction = altro::SolveWorkingSet(
                         projection_method_, dynamics, h, rows, delta, step, working_set_);
-                if (predictive_ && solver_->Verbose()) {
+                if (predictive_ && solver_->verbose()) {
                     std::cout << "Working set: mandatory=" << working_set_.mandatory
                               << " added=" << working_set_.added - before.added
                               << " released=" << working_set_.released - before.released
@@ -580,7 +580,7 @@ private:
                         }
                         alpha *= 0.5;
                     }
-                } else if (solver_->Verbose()) {
+                } else if (solver_->verbose()) {
                     std::cout << "ALTRO projection: "
                          << altro::ProjectionMethodName(projection_method_)
                          << " failed to find a stable direction at damping " << delta << "\n";
@@ -607,15 +607,15 @@ private:
 
     void PrintSoftCosts(const States &x, const Controls &u) const {
         // Keep the reference used by polishing. Do not re-anchor for reporting.
-        const auto &costs = solver_->Problem().GetCostUnion();
-        const auto &initial = solver_->InitialCosts();
+        const auto &costs = solver_->problem().cost_union();
+        const auto &initial = solver_->initial_costs();
         const auto final = costs.SoftCosts(x, u);
         const double total = std::accumulate(final.begin(), final.end(), 0.0);
         std::cout << "Soft costs (excluding AL)\nTerm\tInitial (raw)\tScale\tFinal\tFinal %\n";
         for (size_t i = 0; i < final.size(); ++i) {
-            std::cout << costs.GetCostTerms()[i]->GetName() << '\t'
+            std::cout << costs.cost_terms()[i]->GetName() << '\t'
                       << initial[i] << '\t'
-                      << costs.GetCostTerms()[i]->InitialScale() << '\t'
+                      << costs.cost_terms()[i]->initial_scale() << '\t'
                       << final[i] << '\t'
                       << (total > 0.0 ? 100.0 * final[i] / total : 0.0) << '\n';
         }
@@ -636,9 +636,9 @@ private:
 
         std::cout << "AL-iLQR Solver Status : ";
         solver_->ShowSolverState();
-        std::cout << "AL-iLQR iterations : " << solver_->TotalIterations()
-             << ", time : " << solver_->SolveTimeMs() << " ms\n";
-        const auto &stats = solver_->Stats();
+        std::cout << "AL-iLQR iterations : " << solver_->total_iterations()
+             << ", time : " << solver_->solve_time_ms() << " ms\n";
+        const auto &stats = solver_->stats();
         std::cout << "AL-iLQR us (derivatives, backward, forward, update) : "
                   << stats.derivative_us << " " << stats.backward_us << " "
                   << stats.forward_us << " " << stats.update_us << "\n"
@@ -674,13 +674,13 @@ private:
                       << "Fresh violation : " << check_.fresh << "\n"
                       << "Worst constraint : " << check_.worst << " " << check_.stage << "\n";
         }
-        std::cout << "ALTRO solver max violation : " << GetMaxViolation() << "\n";
-        const auto &cost_union = solver_->Problem().GetCostUnionPtr();
-        for (const auto &cons_ptr : cost_union->GetImmutableEqConstraints()) {
+        std::cout << "ALTRO solver max violation : " << max_violation() << "\n";
+        const auto &cost_union = solver_->problem().cost_union_ptr();
+        for (const auto &cons_ptr : cost_union->immutable_eq_constraints()) {
             std::cout << "  " << cons_ptr->GetName()
                  << " max violation : " << cons_ptr->GetMaxViolation() << "\n";
         }
-        for (const auto &cons_ptr : cost_union->GetImmutableIneqConstraints()) {
+        for (const auto &cons_ptr : cost_union->immutable_ineq_constraints()) {
             std::cout << "  " << cons_ptr->GetName()
                  << " max violation : " << cons_ptr->GetMaxViolation() << "\n";
         }
@@ -688,8 +688,8 @@ private:
         std::cout << "altro solver consumes : " << total_ms << " ms\n";
     }
 
-    const double GetMaxViolation() const {
-        return solver_->Problem().GetCostUnionPtr()->GetMaxViolation();
+    const double max_violation() const {
+        return solver_->problem().cost_union_ptr()->max_violation();
     }
 
 private:

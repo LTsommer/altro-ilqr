@@ -30,7 +30,7 @@ public:
                             const BoundMargin margin = BoundMargin::Safe)
         : margin_(margin) {
         UpdateConfig(config, is_lb);
-        Constraint<T, M, N, Inequality>::SetHorizon(config.steps.size());
+        Constraint<T, M, N, Inequality>::set_horizon(config.steps.size());
     }
 
     void UpdateConfig(const CostTermConfig &config, const bool is_lb) {
@@ -148,13 +148,13 @@ public:
           line_segment_constraint_lb_(
                   CheckCoverage(config, config.steps.size()), true),
           line_segment_constraint_rb_(config, false) {
-        Constraint<T, M, N, Inequality>::SetHorizon(config.steps.size());
+        Constraint<T, M, N, Inequality>::set_horizon(config.steps.size());
     }
 
     ~SafeConstraint() = default;
 
     void UpdateConfig(const CostTermConfig &config) override {
-        CheckCoverage(config, this->Horizon());
+        CheckCoverage(config, this->horizon());
         line_segment_constraint_lb_.UpdateConfig(config, true);
         line_segment_constraint_rb_.UpdateConfig(config, false);
     }
@@ -302,7 +302,7 @@ private:
         return config;
     }
 
-    bool IsStateStep(int step) const { return step >= 0 && step <= this->Horizon(); }
+    bool IsStateStep(int step) const { return step >= 0 && step <= this->horizon(); }
 
     void EvaluateSides(int step, const State &x, const Control &u,
                        double &g_lb, double &g_rb) const {
@@ -423,7 +423,7 @@ public:
           w_cub_(config.weights.at(WeightCub)),
           control_limit_constraint_lb_(config, true),
           control_limit_constraint_ub_(config, false) {
-        Constraint<T, M, N, Inequality>::SetHorizon(config.steps.size());
+        Constraint<T, M, N, Inequality>::set_horizon(config.steps.size());
     }
 
     ~ControlConstraint() = default;
@@ -453,7 +453,7 @@ public:
                   const State &x,
                   const Control &u,
                   double &cost_val) const override {
-        if (step >= Constraint<T, M, N, Inequality>::Horizon()) {
+        if (step >= Constraint<T, M, N, Inequality>::horizon()) {
             cost_val = 0.0;
             return false;
         }
@@ -478,7 +478,7 @@ public:
                   Eigen::Ref<VecU> lu) const override {
         lx.setZero();
         lu.setZero();
-        if (step >= Constraint<T, M, N, Inequality>::Horizon()) {
+        if (step >= Constraint<T, M, N, Inequality>::horizon()) {
             return false;
         }
 
@@ -513,7 +513,7 @@ public:
         lxx.setZero();
         luu.setZero();
         lxu.setZero();
-        if (step >= Constraint<T, M, N, Inequality>::Horizon()) {
+        if (step >= Constraint<T, M, N, Inequality>::horizon()) {
             return false;
         }
 
@@ -1036,7 +1036,7 @@ public:
         : CostFunc<T, M, N>(config.weights.at(WeightComfortDist)),
           lb_(config, true, BoundMargin::Comfort),
           rb_(config, false, BoundMargin::Comfort) {
-        CostFunc<T, M, N>::SetHorizon(config.steps.size());
+        CostFunc<T, M, N>::set_horizon(config.steps.size());
     };
 
     ~ComfortDistanceCostFunc() = default;

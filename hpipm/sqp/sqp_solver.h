@@ -27,9 +27,9 @@ public:
                States &x_res_seq,
                Controls &u_res_seq);
 
-    SQPSolverStatus GetSolverStatus() const { return status_; }
-    const SolveStats &Stats() const { return stats_; }
-    const ProblemType &Problem() const { return *problem_; }
+    SQPSolverStatus solver_status() const { return status_; }
+    const SolveStats &stats() const { return stats_; }
+    const ProblemType &problem() const { return *problem_; }
 
 private:
     SQPSolverStatus GenerateTrajectory(

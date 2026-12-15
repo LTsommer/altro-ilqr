@@ -26,14 +26,14 @@ bool Rollout(const MotionModel &model,
 void ScaleInitialCosts(MotionCosts &costs,
                        const MotionModel::States &x,
                        const MotionModel::Controls &u) {
-    const double limit = costs.GetConfig().initial_cost_limit;
+    const double limit = costs.config().initial_cost_limit;
     if (limit > 0) {
-        for (const auto &term : costs.GetCostTerms()) {
+        for (const auto &term : costs.cost_terms()) {
             term->ResetInitialScale();
         }
         const auto initial = costs.SoftCosts(x, u);
         for (size_t i = 0; i < initial.size(); ++i) {
-            costs.GetCostTerms()[i]->ScaleFromInitialCost(initial[i], limit);
+            costs.cost_terms()[i]->ScaleFromInitialCost(initial[i], limit);
         }
     }
 }
@@ -52,7 +52,7 @@ bool CollectConstraintRows(const MotionCosts &costs,
         speed_row = -1;
         return false;
     };
-    for (const auto &term : costs.GetImmutableIneqConstraints()) {
+    for (const auto &term : costs.immutable_ineq_constraints()) {
         const auto begin = rows.size();
         if (!term->RawConstraints(step, x, u, rows)) {
             return fail("Missing raw constraint rows");
@@ -78,7 +78,7 @@ bool EvaluateTrajectory(const MotionCosts &costs,
                         const MotionModel::Controls &u,
                         TrajectoryEvaluation &evaluation) {
     if (x.size() != u.size() + 1 ||
-        u.size() != costs.GetConfig().steps.size()) {
+        u.size() != costs.config().steps.size()) {
         std::cerr << "Invalid trajectory dimensions for evaluation\n";
         return false;
     }

@@ -42,14 +42,14 @@ double CostUnion<T, M, N>::Evaluate(const int step,
     for (const auto &cons_ptr : eqs_) {
         bool success = cons_ptr->Evaluate(step, x, u);
         if (success) {
-            double cost_val = cons_ptr->AugLagVal();
+            double cost_val = cons_ptr->aug_lag_value();
             total_val += cost_val;
         }
     }
 
     for (const auto &cons_ptr : ineqs_) {
         bool success = cons_ptr->Evaluate(step, x, u);
-        double cost_val = cons_ptr->AugLagVal();
+        double cost_val = cons_ptr->aug_lag_value();
         if (success) {
             total_val += cost_val;
         }
@@ -119,11 +119,11 @@ void CostUnion<T, M, N>::CalcAugLagConstraintDerivatives(
     const auto accumulate = [&](const auto &constraint) {
         // Refresh the cached Jacobian even when the penalty is inactive.
         constraint->Gradient(step, x, u);
-        const VecX gx = constraint->GradientX();
-        const VecU gu = constraint->GradientU();
+        const VecX gx = constraint->gradient_x();
+        const VecU gu = constraint->gradient_u();
         const double mu = constraint->ActivePenalty(step);
         const double scale =
-                constraint->GetLambda(step) + mu * constraint->ConsVal();
+                constraint->lambda(step) + mu * constraint->constraint_value();
         // A zero penalty alone does not rule out a multiplier contribution.
         // Preserve nonfinite derivatives rather than masking them with zero.
         if (mu == 0.0 && scale == 0.0 && gx.allFinite() && gu.allFinite()) {
@@ -204,11 +204,11 @@ void CostUnion<T, M, N>::CalcTerminalCostToGo(const State &x) {
         cons_ptr->Gradient(horizon_, x, Control::Zero());
         // AL-iLQR-tutorial 38-39
         double lag_cons_val =
-                cons_ptr->GetLambda(horizon_) +
-                cons_ptr->ActivePenalty(horizon_) * cons_ptr->ConsVal();
-        pN += cons_ptr->GradientX() * lag_cons_val;
-        PN += cons_ptr->GradientX() * cons_ptr->ActivePenalty(horizon_) *
-              cons_ptr->GradientX().transpose();
+                cons_ptr->lambda(horizon_) +
+                cons_ptr->ActivePenalty(horizon_) * cons_ptr->constraint_value();
+        pN += cons_ptr->gradient_x() * lag_cons_val;
+        PN += cons_ptr->gradient_x() * cons_ptr->ActivePenalty(horizon_) *
+              cons_ptr->gradient_x().transpose();
     }
 
     for (const auto &cons_ptr : ineqs_) {
@@ -216,11 +216,11 @@ void CostUnion<T, M, N>::CalcTerminalCostToGo(const State &x) {
         cons_ptr->Gradient(horizon_, x, Control::Zero());
         // AL-iLQR-tutorial 38-39
         double lag_cons_val =
-                cons_ptr->GetLambda(horizon_) +
-                cons_ptr->ActivePenalty(horizon_) * cons_ptr->ConsVal();
-        pN += cons_ptr->GradientX() * lag_cons_val;
-        PN += cons_ptr->GradientX() * cons_ptr->ActivePenalty(horizon_) *
-              cons_ptr->GradientX().transpose();
+                cons_ptr->lambda(horizon_) +
+                cons_ptr->ActivePenalty(horizon_) * cons_ptr->constraint_value();
+        pN += cons_ptr->gradient_x() * lag_cons_val;
+        PN += cons_ptr->gradient_x() * cons_ptr->ActivePenalty(horizon_) *
+              cons_ptr->gradient_x().transpose();
     }
 }
 
@@ -237,7 +237,7 @@ void CostUnion<T, M, N>::EvaluateConstraints(const States &x,
             if (success) {
                 // equality violation is |c|
                 max_violation_ = std::max(max_violation_,
-                                          std::fabs(cons_ptr->ConsVal()));
+                                          std::fabs(cons_ptr->constraint_value()));
             }
         }
 
@@ -245,7 +245,7 @@ void CostUnion<T, M, N>::EvaluateConstraints(const States &x,
             bool success = cons_ptr->Evaluate(t, x[t], u_t);
             if (success) {
                 // inequality violation is max(c, 0)
-                max_violation_ = std::max(max_violation_, cons_ptr->ConsVal());
+                max_violation_ = std::max(max_violation_, cons_ptr->constraint_value());
             }
         }
     }

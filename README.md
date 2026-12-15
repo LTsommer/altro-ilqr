@@ -151,7 +151,7 @@ flowchart LR
 - `CostFunc` 定义运行代价或终端代价，以及一阶、二阶导数；
 - `Constraint` 描述单个约束，`ConstraintValue` 保存每个离散节点对应的约束值、拉格朗日乘子 $\lambda$ 和罚因子 $\mu$；
 - `CostUnion` 汇总代价与约束的值、梯度、Hessian，并向求解器暴露终端 cost-to-go；
-- `ALILQRSolver` 完成 rollout、线性化、Riccati 反向递推、正则化与线搜索；每轮外循环开始时可按当前轨迹重新选取参考点、航向和边界（`SetUpdateConfig`）；
+- `ALILQRSolver` 完成 rollout、线性化、Riccati 反向递推、正则化与线搜索；每轮外循环开始时可按当前轨迹重新选取参考点、航向和边界（`set_update_config`）；
 - `ALTROSolver` 先调用 `ALILQRSolver`，违反量足够小时再在其解上执行 polishing（active-set 投影）。
 
 ## 优化问题与算法原理
@@ -239,7 +239,7 @@ $$
 
 ### ALTRO 风格的 solution polishing
 
-`ALTROSolver` 先运行 AL-iLQR；当其最大违反量小于阈值（默认 0.1，`SetProjectionTrigger` 可调）时，再把轨迹投影到当前生效的约束上，并用代价 Hessian 加权。它的目的不是继续大幅降低代价，而是在保持局部最优解质量的同时把最终违反量降到很小。从离可行域很远的点出发，线性化不可靠，所以不满足阈值时不投影。
+`ALTROSolver` 先运行 AL-iLQR；当其最大违反量小于阈值（默认 0.1，`set_projection_trigger` 可调）时，再把轨迹投影到当前生效的约束上，并用代价 Hessian 加权。它的目的不是继续大幅降低代价，而是在保持局部最优解质量的同时把最终违反量降到很小。从离可行域很远的点出发，线性化不可靠，所以不满足阈值时不投影。
 
 **生效集**（约定 $g\le 0$ 为可行）：
 
@@ -340,7 +340,7 @@ $$
 
 位置变化由速度和航向的积分给出；实现使用 `common/calculus.h` 中的 10 点 Gauss–Legendre 公式计算 $\Delta p_x$ 和 $\Delta p_y$。积分使用步首航向和实际步内转角，并在生成三角函数的参数时取主值。正向积分在中点航向的坐标系里把对称的节点两两配对（`IntegratePlanarPosition`），与逐点求和等价，三角函数求值更少。`JacobianX` / `JacobianU` 中 $p_x$、 $p_y$ 两行对同一组积分节点精确求导（经局部末端航向和 $v_{k+1}$ 链式传递到 $\kappa$、 $a$ 和控制量），与正向积分保持一致。`motion_planning.cpp` 在此基础上注册向心加速度、向心 jerk、曲率变化率、纵向 jerk、参考线偏移、目标速度和到边界的舒适距离等代价，并加入相应的动力学和道路安全约束。此外：
 
-- **边界跟随车辆位置**：求解时开启 `SetUpdateConfig(true)`，每轮外循环开始时把每个状态投影到参考线，按实际位置选取参考点、参考航向和边界段（而不是按时间步固定）；
+- **边界跟随车辆位置**：求解时开启 `set_update_config(true)`，每轮外循环开始时把每个状态投影到参考线，按实际位置选取参考点、参考航向和边界段（而不是按时间步固定）；
 - **窄处降速**：`SpeedLimitBySConstraint` 约束 $v\le v_{lim}(s)$， $s$ 由车的位置投影得到。 $v_{lim}=3+10\times w_{free}$（m/s， $w_{free}$ 为横向可用宽度），且不低于从初速按 1.5 m/s² 减速能达到的速度；
 - **目标速度曲线**：对限速做反向传递（按减速能力），再从初速正向模拟，得到满足前方限速的逐时刻目标速度；
 - **初始解**：用简单的跟踪控制律前向积分生成，而不是全 0 控制量。
@@ -394,7 +394,7 @@ mkdir -p out
 ./build/altro/mp out riccati --summary
 ```
 
-C++ 调用方可在 `Solve(...)` 前调用 `SetProjectionMethod(...)`，传入 `altro::ProjectionMethod::KKTEigen` 或 `altro::ProjectionMethod::KKTQdldl`。显式选择 Riccati 时传 `altro::ProjectionMethod::Riccati`。
+C++ 调用方可在 `Solve(...)` 前调用 `set_projection_method(...)`，传入 `altro::ProjectionMethod::KKTEigen` 或 `altro::ProjectionMethod::KKTQdldl`。显式选择 Riccati 时传 `altro::ProjectionMethod::Riccati`。
 
 `Solve(...)` 返回 `altro::ProjectionStatus`，状态和控制输出保留最后接受的轨迹。两个示例默认关闭求解汇总，可在命令末尾加 `--summary` 查看投影状态、耗时、约束违反量和动力学残差。投影启动后如果未达到容差，示例仍会向标准错误打印提示、导出近似轨迹和道路 CSV，并返回非零退出码。
 
@@ -522,7 +522,7 @@ clang-format 不在 `PATH` 中时，用 `CLANG_FORMAT=/path/to/clang-format` 指
 2. 继承 `CostFunc<T, M, N>`，实现 `Evaluate`、`Gradient`、`Hessian`，并从 `CostTermConfig` 读取参数；
 3. 继承 `Constraint<T, M, N, Equality>` 或 `Constraint<T, M, N, Inequality>`，实现约束值、梯度和 Hessian 接口；
 4. 在入口文件创建 `OCPInterface`，依次设置 `CostTermConfig`、`CostUnion`、代价项、约束项和模型；
-5. 以正确长度初始化 `Controls`，再调用 `ALTROSolver::Solve`（先 AL-iLQR，再按需 polishing；只要 AL-iLQR 时可直接用 `ALILQRSolver::Solve`）。C++ 求解器默认打印求解汇总，可用 `SetPrintSummary(false)` 关闭。用 `SetVerbose(true)` 打开逐轮日志。
+5. 以正确长度初始化 `Controls`，再调用 `ALTROSolver::Solve`（先 AL-iLQR，再按需 polishing；只要 AL-iLQR 时可直接用 `ALILQRSolver::Solve`）。C++ 求解器默认打印求解汇总，可用 `set_print_summary(false)` 关闭。用 `set_verbose(true)` 打开逐轮日志。
 6. 需要查看结果时，用 `csv_writer.hpp` 中的 `WriteCsv` 导出，再用脚本画图。
 
 仓库目前显式实例化了 `double` 下的部分维度组合（包括 `5×1`、`4×2`、`6×2`）。如需引入新的状态/控制维度，应同时检查各模板实现文件中是否需要补充显式实例化。

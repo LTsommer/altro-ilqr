@@ -25,9 +25,9 @@ public:
         return cost_union_->Evaluate(step, x, u);
     };
 
-    const CostUnionPtr<T, M, N> &GetCostUnionPtr() const { return cost_union_; };
+    const CostUnionPtr<T, M, N> &cost_union_ptr() const { return cost_union_; };
 
-    const CostUnion<T, M, N> &GetCostUnion() const {
+    const CostUnion<T, M, N> &cost_union() const {
         assert(cost_union_ != nullptr);
         if (!cost_union_) {
             std::abort();
@@ -35,16 +35,16 @@ public:
         return *cost_union_;
     }
 
-    void SetModel(std::unique_ptr<ModelBase<T, M, N>> &&model) { model_.swap(model); }
+    void set_model(std::unique_ptr<ModelBase<T, M, N>> &&model) { model_.swap(model); }
 
     void SetCostUnion(std::unique_ptr<CostUnion<T, M, N>> &&cost_union) {
         cost_union_.swap(cost_union);
-        cost_union_->SetHorizon(config_.steps.size());
+        cost_union_->set_horizon(config_.steps.size());
     }
 
-    const std::unique_ptr<ModelBase<T, M, N>> &GetModel() const { return model_; };
+    const std::unique_ptr<ModelBase<T, M, N>> &model() const { return model_; };
 
-    void SetConfig(const CostTermConfig &config) { config_ = config; }
+    void set_config(const CostTermConfig &config) { config_ = config; }
 
     template<template<typename, unsigned int, unsigned int> class CT,
              typename std::enable_if<std::is_base_of<CostFunc<T, M, N>, CT<T, M, N>>::value, int>::type = 0>

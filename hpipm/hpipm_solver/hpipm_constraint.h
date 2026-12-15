@@ -22,9 +22,9 @@ public:
               int nu,
               bool initial,
               bool &warm_start);
-    const std::vector<HPIPMBound> &Boxes() const { return boxes_; }
-    const std::vector<HPIPMBound> &General() const { return general_; }
-    int ControlBoundCount() const { return control_bound_count_; }
+    const std::vector<HPIPMBound> &boxes() const { return boxes_; }
+    const std::vector<HPIPMBound> &general() const { return general_; }
+    int control_bound_count() const { return control_bound_count_; }
 
 private:
     enum class RowKind {

@@ -92,9 +92,9 @@ private:
         nx[0] = 0;
         for (int k = 0; k <= N; ++k) {
             nu[k] = problem[k].cost.g.size() - states;
-            ng[k] = constraints_[k].General().size();
-            nbu[k] = constraints_[k].ControlBoundCount();
-            nbx[k] = constraints_[k].Boxes().size() - nbu[k];
+            ng[k] = constraints_[k].general().size();
+            nbu[k] = constraints_[k].control_bound_count();
+            nbx[k] = constraints_[k].boxes().size() - nbu[k];
         }
         dimension_memory_.resize(d_ocp_qp_dim_memsize(N));
         d_ocp_qp_dim_create(N, &dimensions_, dimension_memory_.data());
@@ -134,9 +134,9 @@ private:
         for (int k = 0; k <= dimensions_.N; ++k) {
             if (problem[k].cost.g.size() !=
                         dimensions_.nx[dimensions_.N] + dimensions_.nu[k] ||
-                int(constraints_[k].General().size()) != dimensions_.ng[k] ||
-                constraints_[k].ControlBoundCount() != dimensions_.nbu[k] ||
-                int(constraints_[k].Boxes().size()) != dimensions_.nb[k]) {
+                int(constraints_[k].general().size()) != dimensions_.ng[k] ||
+                constraints_[k].control_bound_count() != dimensions_.nbu[k] ||
+                int(constraints_[k].boxes().size()) != dimensions_.nb[k]) {
                 return false;
             }
         }
@@ -193,10 +193,10 @@ private:
         const int nx = dimensions_.nx[dimensions_.N];
         const int nu = dimensions_.nu[k];
         if (dimensions_.nb[k]) {
-            PrepareBounds(constraints_[k].Boxes());
+            PrepareBounds(constraints_[k].boxes());
             box_indices_.resize(dimensions_.nb[k]);
             for (int i = 0; i < dimensions_.nb[k]; ++i) {
-                box_indices_[i] = constraints_[k].Boxes()[i].index;
+                box_indices_[i] = constraints_[k].boxes()[i].index;
             }
             d_ocp_qp_set_idxb(k, box_indices_.data(), &qp_);
             d_ocp_qp_set_lb(k, lower_.data(), &qp_);
@@ -207,10 +207,10 @@ private:
         if (!dimensions_.ng[k]) {
             return;
         }
-        PrepareBounds(constraints_[k].General());
+        PrepareBounds(constraints_[k].general());
         G_.resize(dimensions_.ng[k], constraints.G.cols());
         for (int i = 0; i < dimensions_.ng[k]; ++i) {
-            G_.row(i) = constraints.G.row(constraints_[k].General()[i].index);
+            G_.row(i) = constraints.G.row(constraints_[k].general()[i].index);
         }
         if (k > 0) {
             d_ocp_qp_set_C(k, G_.data(), &qp_);
@@ -275,7 +275,7 @@ QPSolution HPIPMSolver::Workspace::ReadSolution(const OCPQP &problem) {
     d_ocp_qp_ipm_get_max_res_ineq(&workspace_, &result.residual.inequality);
     d_ocp_qp_ipm_get_max_res_comp(&workspace_,
                                   &result.residual.complementarity);
-    if (!result.Converged()) {
+    if (!result.converged()) {
         return result;
     }
     result.stage_delta.reserve(problem.size());

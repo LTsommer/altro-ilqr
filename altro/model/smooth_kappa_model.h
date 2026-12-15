@@ -73,7 +73,7 @@ public:
         return new_state;
     }
 
-    virtual inline void SetTimer(const double timer) override { return; }
+    virtual inline void set_timer(const double timer) override { return; }
 
     virtual inline void UpdateTimer(const double dt) override { return; }
 };

@@ -154,7 +154,7 @@ public:
    * @brief Getter of the corners of the box
    * @param corners The vector where the corners are listed
    */
-    std::vector<Vec2d> GetAllCorners() const;
+    std::vector<Vec2d> corners() const;
 
     /**
    * @brief Tests points for membership in the box

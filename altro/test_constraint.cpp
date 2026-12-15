@@ -120,17 +120,17 @@ bool CheckControlHessian() {
         config.weights[WeightJerk] = jerk;
         config.weights[WeightDotKappa] = rate;
         auto problem = std::make_unique<OCPInterface<double, 6, 2>>();
-        problem->SetConfig(config);
-        problem->SetModel(std::make_unique<MixModel>());
+        problem->set_config(config);
+        problem->set_model(std::make_unique<MixModel>());
         problem->SetCostUnion(std::make_unique<CostUnion<double, 6, 2>>(config));
         problem->AddCostFunc<LinearJerkCostFunc>();
         problem->AddCostFunc<DotCurveCostFunc>();
         ALILQRSolver<double, 6, 2> solver(std::move(problem), config.steps);
-        solver.SetPrintSummary(false);
+        solver.set_print_summary(false);
         MixModel::States x;
         MixModel::Controls u;
         solver.Solve(MixModel::State::Zero(), {MixModel::Control(1.0, 0.0)}, x, u);
-        return solver.Stats().searches;
+        return solver.stats().searches;
     };
     // The first case has a negative determinant. The second has two
     // negative eigenvalues and would pass a determinant-only check.
@@ -153,12 +153,12 @@ bool CheckProjectionStatus() {
     config.steps = {1.0};
     config.weights[WeightAcc] = 1.0;
     auto problem = std::make_unique<OCPInterface<double, 5, 1>>();
-    problem->SetConfig(config);
-    problem->SetModel(std::make_unique<SmoothKappaModel>());
+    problem->set_config(config);
+    problem->set_model(std::make_unique<SmoothKappaModel>());
     problem->SetCostUnion(std::make_unique<CostUnion<double, 5, 1>>(config));
     problem->AddCostFunc<AccCostFunc<double, 5, 1>>();
     Solver solver(std::move(problem), config.steps);
-    solver.SetPrintSummary(false);
+    solver.set_print_summary(false);
     Solver::States x;
     Solver::Controls u;
     const auto run = [&]() {
@@ -167,22 +167,22 @@ bool CheckProjectionStatus() {
     if (run() != Status::Converged) {
         return false;
     }
-    solver.SetProjectionTrigger(0.0);
+    solver.set_projection_trigger(0.0);
     if (run() != Status::Skipped) {
         return false;
     }
     // A check requested without a road must not succeed on stale references.
-    solver.SetProjectionTrigger(0.1);
-    solver.SetUpdateConfig(true);
+    solver.set_projection_trigger(0.1);
+    solver.set_update_config(true);
     return run() == Status::ReferenceUnavailable;
 }
 
 bool CheckCostUnionAccessor() {
     OCPInterface<double, 5, 1> problem;
     const CostTermConfig config{};
-    problem.SetConfig(config);
+    problem.set_config(config);
     problem.SetCostUnion(std::make_unique<CostUnion<double, 5, 1>>(config));
-    if (&problem.GetCostUnion() != problem.GetCostUnionPtr().get()) {
+    if (&problem.cost_union() != problem.cost_union_ptr().get()) {
         std::cerr << "Cost union accessor did not return the owned instance\n";
         return false;
     }
@@ -213,7 +213,7 @@ int main(int argc, char **argv) {
             safety.UpdateConfig(config);
         } else if (test_case == "missing-cost-union") {
             const OCPInterface<double, 5, 1> problem{};
-            (void)problem.GetCostUnion();
+            (void)problem.cost_union();
         } else if (test_case == "invalid-step-size") {
             ALILQRSolver<double, 5, 1> solver(nullptr, {0.0});
         } else if (test_case == "invalid-initial-heading") {
@@ -227,8 +227,8 @@ int main(int argc, char **argv) {
             auto problem = std::make_unique<OCPInterface<double, 5, 1>>();
             CostTermConfig config{};
             config.steps = {1.0};
-            problem->SetConfig(config);
-            problem->SetModel(std::make_unique<Model>());
+            problem->set_config(config);
+            problem->set_model(std::make_unique<Model>());
             problem->SetCostUnion(std::make_unique<CostUnion<double, 5, 1>>(config));
             ALILQRSolver<double, 5, 1> solver(std::move(problem), config.steps);
             Model::States x_out;
@@ -333,7 +333,7 @@ int main(int argc, char **argv) {
         double k = fcs->GetRefCurveCurvature(frenet_pt.x());
         double v = std::min(vel_max, std::max(std::sqrt(acc_max / k), vel_min));
         double s_front = std::max(frenet_pt.x() - buffer_dis, 0.0);
-        double s_back = std::min(frenet_pt.x() + buffer_dis, fcs->GetSlength());
+        double s_back = std::min(frenet_pt.x() + buffer_dis, fcs->s_length());
         vector<Vec2d> bound_points;
         if (i >= 5 and i <= 8) {
             Vec2d left_lane_boundary_1(s_front, lane_width - 1.2);

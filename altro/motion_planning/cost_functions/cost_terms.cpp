@@ -9,7 +9,7 @@
 
 CentripetalAccCostFunc::CentripetalAccCostFunc(const CostTermConfig &config)
     : CostFunc(config.weights.at(WeightIndex::WeightLatAcc)) {
-    SetHorizon(config.steps.size());
+    set_horizon(config.steps.size());
 }
 
 bool CentripetalAccCostFunc::Evaluate(const int step,
@@ -64,7 +64,7 @@ bool CentripetalAccCostFunc::Hessian(const int step,
 CentripetalJerkCostFunc::CentripetalJerkCostFunc(const CostTermConfig &config)
     : CostFunc(config.weights.at(WeightIndex::WeightLatJerk)),
       mfob_(config.mfob_lat_jerk) {
-    SetHorizon(config.steps.size());
+    set_horizon(config.steps.size());
 }
 
 // Only the soft term changes. Constraints keep d(v²κ)/dt.
@@ -194,7 +194,7 @@ bool CentripetalJerkCostFunc::Hessian(const int step,
 DotCurveCostFunc::DotCurveCostFunc(const CostTermConfig &config)
     : CostFunc(config.weights.at(WeightIndex::WeightDotKappa),
                config.dot_kappa_factors), cascade_(config.cascade_dot_kappa) {
-    SetHorizon(config.steps.size());
+    set_horizon(config.steps.size());
 }
 
 bool DotCurveCostFunc::Evaluate(const int step,
@@ -248,7 +248,7 @@ bool DotCurveCostFunc::Hessian(const int step,
 
 LinearJerkCostFunc::LinearJerkCostFunc(const CostTermConfig &config)
     : CostFunc(config.weights.at(WeightIndex::WeightJerk) * config.jerk_factor) {
-    SetHorizon(config.steps.size());
+    set_horizon(config.steps.size());
 }
 
 bool LinearJerkCostFunc::Evaluate(const int step,
@@ -323,7 +323,7 @@ double ReferenceAngle(double x, double y) {
 HeadingCostFunc::HeadingCostFunc(const CostTermConfig &config,
                                  std::vector<double> headings)
     : CostFunc(config.weights.at(WeightHeading)), headings_(std::move(headings)) {
-    SetHorizon(config.steps.size());
+    set_horizon(config.steps.size());
     const auto &x = config.ref_x;
     const auto &y = config.ref_y;
     const bool from_center = headings_.empty();
@@ -512,7 +512,7 @@ bool HeadingCostFunc::Hessian(int step, const State &x, const Control &,
 TargetSpeedCostFunc::TargetSpeedCostFunc(const CostTermConfig &config)
     : CostFunc(config.weights.at(WeightVelDiff)),
       underspeed_gain_(config.underspeed_gain), velocity_(config.velocity) {
-    SetHorizon(config.steps.size());
+    set_horizon(config.steps.size());
 }
 
 bool TargetSpeedCostFunc::Evaluate(const int step,

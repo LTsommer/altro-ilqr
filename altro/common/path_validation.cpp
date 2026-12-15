@@ -149,7 +149,7 @@ std::optional<PathSceneGeometry> BuildPathSceneGeometry(
     }
 
     // Extend the nominal road beyond the plotted horizon using the full reference curve.
-    const double length = fcs.GetSlength();
+    const double length = fcs.s_length();
     constexpr double kExtensionStep = 1.0;
     std::vector<RoadBoundarySample> full_samples;
     for (double s = 0.0; s < samples.front().s; s += kExtensionStep) {

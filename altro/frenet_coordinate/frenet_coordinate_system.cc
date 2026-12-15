@@ -217,7 +217,7 @@ FrenetCoordinateSystem::FrenetCoordinateSystem(
     ConstructFrenetCoordinateSystem(vec_x, vec_y, s_start, s_end);
 }
 
-void FrenetCoordinateSystem::set_coarse_search_points() {
+void FrenetCoordinateSystem::SetCoarseSearchPoints() {
     double start_pos{0.0};
     double end_pos{m_length};
     double step = m_fcs_params.coarse_step_s;
@@ -279,10 +279,10 @@ void FrenetCoordinateSystem::ConstructFrenetCoordinateSystem(
     curvature_fit_parameters.push_back(POLYFIT_GAIN);
     m_available = true;
 
-    set_coarse_search_points();
+    SetCoarseSearchPoints();
 }
 
-vector<std::pair<double, double>> FrenetCoordinateSystem::compute_path_profile(
+vector<std::pair<double, double>> FrenetCoordinateSystem::ComputePathProfile(
         const vector<double> &x, const vector<double> &y) {
     assert(x.size() == y.size() and x.size() > 3);
     vector<double> headings, kappas;

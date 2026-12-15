@@ -213,7 +213,7 @@ public:
     /**
    * @brief Get all vertices of the polygon
    */
-    std::vector<Vec2d> GetAllVertices() const;
+    std::vector<Vec2d> vertices() const;
 
     /**
    * @brief Get all overlapped line segments of a line segment and this polygon.

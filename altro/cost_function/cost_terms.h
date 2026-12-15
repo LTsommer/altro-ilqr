@@ -24,7 +24,7 @@ public:
     OCP_VARIABLES(T, M, N)
     AccCostFunc(const CostTermConfig &config)
         : w_acc_(config.weights.at(WeightIndex::WeightAcc)) {
-        CostFunc<T, M, N>::SetHorizon(config.steps.size());
+        CostFunc<T, M, N>::set_horizon(config.steps.size());
     }
 
     ~AccCostFunc() = default;
@@ -71,7 +71,7 @@ public:
     OCP_VARIABLES(T, M, N)
     YawRateCostFunc(const CostTermConfig &config)
         : w_yaw_rate_(config.weights.at(WeightIndex::WeightYawRate)) {
-        CostFunc<T, M, N>::SetHorizon(config.steps.size());
+        CostFunc<T, M, N>::set_horizon(config.steps.size());
     };
 
     ~YawRateCostFunc() = default;
@@ -117,7 +117,7 @@ public:
         : CostFunc<T, M, N>(config.weights.at(WeightIndex::WeightRefOffset),
                              config.ref_factors),
           p_ref_(config.p_ref) {
-        CostFunc<T, M, N>::SetHorizon(config.steps.size());
+        CostFunc<T, M, N>::set_horizon(config.steps.size());
     };
 
     ~OffsetCostFunc() = default;
@@ -167,7 +167,7 @@ public:
     VelDiffCostFunc(const CostTermConfig &config)
         : w_vel_diff_(config.weights.at(WeightVelDiff)),
           velocity_(config.velocity) {
-        CostFunc<T, M, N>::SetHorizon(config.steps.size());
+        CostFunc<T, M, N>::set_horizon(config.steps.size());
     };
 
     ~VelDiffCostFunc() = default;
@@ -217,7 +217,7 @@ public:
         : w_dkappa_(config.weights.at(WeightDkappa)),
           w_kappa_(config.weights.at(WeightKappa)),
           w_u_(config.weights.at(WeightU)) {
-        CostFunc<T, M, N>::SetHorizon(config.steps.size());
+        CostFunc<T, M, N>::set_horizon(config.steps.size());
     };
 
     ~CurvatureCostFunc() = default;
@@ -283,7 +283,7 @@ public:
             cross_coeff_[i] =
                     2 * w_jerk_ * pow(velocity_[i], 4) * acceleration_[i];
         }
-        CostFunc<T, M, N>::SetHorizon(config.steps.size());
+        CostFunc<T, M, N>::set_horizon(config.steps.size());
     }
 
     ~LateralComfortCostFunc() = default;

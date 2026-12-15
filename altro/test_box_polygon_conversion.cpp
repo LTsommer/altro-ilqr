@@ -14,7 +14,7 @@ int main() {
     const std::array<Vec2d, 4> expected{
             Vec2d{1, 2}, Vec2d{7, 2}, Vec2d{7, 5}, Vec2d{1, 5}};
 
-    const auto corners = box.GetAllCorners();
+    const auto corners = box.corners();
     if (!std::is_permutation(corners.begin(),
                              corners.end(),
                              expected.begin(),

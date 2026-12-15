@@ -59,13 +59,13 @@ public:
         cons_ptr_->UpdateConfig(config);
     }
 
-    void SetPenalty(const double penalty) { penalty_.setConstant(penalty); }
+    void set_penalty(const double penalty) { penalty_.setConstant(penalty); }
 
-    void SetDual(const double lambda) { lambda_.setConstant(lambda); }
+    void set_dual(const double lambda) { lambda_.setConstant(lambda); }
 
-    double GetLambda(const int step) const { return lambda_(step); }
+    double lambda(const int step) const { return lambda_(step); }
 
-    double GetPenalty(const int step) const { return penalty_(step); }
+    double penalty(const int step) const { return penalty_(step); }
 
     double GetMaxPenalty() const {
         return penalty_.template lpNorm<Eigen::Infinity>();
@@ -75,13 +75,13 @@ public:
         cons_ptr_.swap(cons);
     };
 
-    double ConsVal() { return cons_val_; }
+    double constraint_value() { return cons_val_; }
 
-    double AugLagVal() { return ctg_val_; }
+    double aug_lag_value() { return ctg_val_; }
 
-    VecX GradientX() { return grad_x_; }
+    VecX gradient_x() { return grad_x_; }
 
-    VecU GradientU() { return grad_u_; }
+    VecU gradient_u() { return grad_u_; }
 
     // Penalty after applying the active-set mask, evaluated at the last Evaluate() value.
     double ActivePenalty(const int step) const {

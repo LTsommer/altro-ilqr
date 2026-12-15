@@ -98,12 +98,12 @@ public:
         return state;
     }
 
-    void set_traj_info(const vector<double> &t,
+    void SetTrajInfo(const vector<double> &t,
                        const vector<double> &s,
                        const vector<double> &v,
                        const vector<double> &y);
 
-    void SetTimer(const double timer) override { timer_ = timer; }
+    void set_timer(const double timer) override { timer_ = timer; }
 
     void UpdateTimer(const double dt) override;
 

@@ -39,7 +39,7 @@ bool Check(const char *backend,
     first.tail(2) << u, v;
     Eigen::VectorXd last = Eigen::VectorXd::Zero(6);
     last.head(2) << u + 0.5, v - 0.25;
-    if (r.Converged() && r.stage_delta.size() == 2 &&
+    if (r.converged() && r.stage_delta.size() == 2 &&
         r.stage_delta[0].size() == 8 && r.stage_delta[1].size() == 6 &&
         (r.stage_delta[0] - first).norm() < 1e-6 &&
         (r.stage_delta[1] - last).norm() < 1e-6) {
@@ -81,7 +81,7 @@ bool Run(const char *backend,
     last.constraints.G(0, 1) = 0;
     last.constraints.lower[0] = 2;
     last.constraints.upper[0] = 3;
-    if (solve(qp).Converged()) {
+    if (solve(qp).converged()) {
         std::cerr << backend
                   << " reported success on infeasible dynamics and bounds\n";
         ok = false;
@@ -103,7 +103,7 @@ bool CheckValidation(HPIPMSolver &official) {
 
     const auto reject = [&](const OCPQP &problem) {
         const auto result = official.Solve(problem);
-        if (result.Converged() || !result.stage_delta.empty()) {
+        if (result.converged() || !result.stage_delta.empty()) {
             std::cerr << "HPIPM returned a direction for invalid input\n";
             return false;
         }
@@ -155,7 +155,7 @@ bool MixedBoxes(HPIPMSolver &official) {
         middle.constraints.upper << (sign < 0 ? -2 : inf),
                 (sign < 0 ? inf : -3);
         const auto r = official.Solve(qp);
-        if (r.Converged() == false ||
+        if (r.converged() == false ||
             std::abs(r.stage_delta[0][1] - sign * 2) > 1e-6 ||
             std::abs(r.stage_delta[1][0] - sign * 2) > 1e-6 ||
             std::abs(r.stage_delta[1][1] + sign * 3) > 1e-6) {
@@ -179,13 +179,13 @@ bool CheckPacking(HPIPMSolver &official) {
     start.constraints.upper << 0, 2.5, -1, 2;
     bool ok = Check("official", "repeated box", official.Solve(qp), 2, 1);
     start.constraints.upper[2] = -2.25;
-    if (official.Solve(qp).Converged()) {
+    if (official.Solve(qp).converged()) {
         std::cerr << "conflicting boxes accepted\n";
         ok = false;
     }
     start.constraints.upper[2] = -1;
     start.constraints.upper[0] = -1;
-    if (official.Solve(qp).Converged()) {
+    if (official.Solve(qp).converged()) {
         std::cerr << "infeasible fixed initial state accepted\n";
         ok = false;
     }
@@ -198,7 +198,7 @@ bool CheckPacking(HPIPMSolver &official) {
     start.constraints.upper[3] = 12;
     ok &= Check("official", "active lower", official.Solve(qp), 4, 3);
     start.constraints.upper[1] = -13;
-    if (official.Solve(qp).Converged()) {
+    if (official.Solve(qp).converged()) {
         std::cerr << "conflicting general rows accepted\n";
         ok = false;
     }

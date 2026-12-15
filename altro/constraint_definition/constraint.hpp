@@ -117,7 +117,7 @@ public:
         return false;
     }
 
-    void GetConstraintType() const {
+    void PrintConstraintType() const {
         if (std::is_same_v<ConsType, Equality>) {
             std::cout << "Equality Constraint\n";
         } else if (std::is_same_v<ConsType, Inequality>) {
@@ -127,9 +127,9 @@ public:
         }
     }
 
-    void SetHorizon(const int horizon) { horizon_ = horizon; }
+    void set_horizon(const int horizon) { horizon_ = horizon; }
 
-    int Horizon() const { return horizon_; }
+    int horizon() const { return horizon_; }
 
 protected:
     int horizon_;

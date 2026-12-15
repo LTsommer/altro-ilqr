@@ -52,7 +52,7 @@ struct KKTResidual {
 
 struct QPSolution {
     // The direction is valid only on success. Failure codes are backend-specific.
-    bool Converged() const { return status_code == 0; }
+    bool converged() const { return status_code == 0; }
 
     std::vector<Eigen::VectorXd> stage_delta;
     int status_code = -1;

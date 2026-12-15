@@ -160,7 +160,7 @@ std::optional<Scene> BuildScene() {
         double k = fcs->GetRefCurveCurvature(frenet_pt.x());
         double v = std::min(vel_max, std::max(std::sqrt(acc_max / k), vel_min));
         double s_front = std::max(frenet_pt.x() - buffer_dis, 0.0);
-        double s_back = std::min(frenet_pt.x() + buffer_dis, fcs->GetSlength());
+        double s_back = std::min(frenet_pt.x() + buffer_dis, fcs->s_length());
         const double left_offset =
                 i >= 5 && i <= 8 ? lane_width - 1.2 : lane_width;
         const double right_offset = -lane_width;

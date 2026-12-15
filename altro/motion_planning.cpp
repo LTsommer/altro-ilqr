@@ -263,7 +263,7 @@ int main(int argc, char **argv) {
     // Rechecked geometry uses the final positions. Term weights below are
     // from the last solve, before the independent reference check.
     if (options->solver.print_summary) {
-        const auto &matched = solver->Costs().GetConfig();
+        const auto &matched = solver->costs().config();
         const LateralOffsetConstraint<double, 6, 2> left(matched, true);
         const LateralOffsetConstraint<double, 6, 2> right(matched, false);
         std::vector<double> heading_error, left_slack, right_slack;
@@ -283,7 +283,7 @@ int main(int argc, char **argv) {
             left_slack.push_back(-l);
             right_slack.push_back(-r);
         }
-        if (solver->ReferenceMatched()) {
+        if (solver->reference_matched()) {
             std::vector<double> lateral;
             for (size_t t = 0; t < x_res_seq.size(); ++t) {
                 const Vector2d normal(-std::sin(matched.yaw[t]), std::cos(matched.yaw[t]));
@@ -304,13 +304,13 @@ int main(int argc, char **argv) {
         std::cout << "Target speed RMSE : "
                   << std::sqrt(speed_error / x_res_seq.size()) << "\n";
         std::vector<CsvColumn> columns{{"t", scene.time}};
-        for (const auto &term : solver->Costs().GetCostTerms()) {
+        for (const auto &term : solver->costs().cost_terms()) {
             // Includes initial rollout, polishing and final cost reporting,
             // but not the evaluations used to export the weights below.
             if (const auto *heading = dynamic_cast<const HeadingCostFunc *>(term.get())) {
-                std::cout << "Heading searches : " << heading->Searches() << "\n"
-                          << "Heading segment checks : " << heading->SegmentChecks() << "\n"
-                          << "Heading cache hits : " << heading->CacheHits() << "\n";
+                std::cout << "Heading searches : " << heading->searches() << "\n"
+                          << "Heading segment checks : " << heading->segment_checks() << "\n"
+                          << "Heading cache hits : " << heading->cache_hits() << "\n";
             }
             std::vector<double> weights;
             for (size_t t = 0; t < x_res_seq.size(); ++t) {

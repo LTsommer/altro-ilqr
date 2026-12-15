@@ -32,7 +32,7 @@ public:
 
     virtual ~CostUnion() = default;
 
-    void SetHorizon(const int horizon) { horizon_ = horizon; }
+    void set_horizon(const int horizon) { horizon_ = horizon; }
 
     // One total per registered soft term, in registration order. Excludes AL.
     std::vector<double> SoftCosts(const States &x, const Controls &u) const;
@@ -78,13 +78,13 @@ public:
 
     void CalcTerminalCostToGo(const State &x);
 
-    double GetMaxViolation() const { return max_violation_; };
+    double max_violation() const { return max_violation_; };
 
     void EvaluateConstraints(const States &x, const Controls &u);
 
-    VecX GetFinalCostToGoGradient() const { return pN; }
+    VecX final_cost_to_go_gradient() const { return pN; }
 
-    MatrixLXX GetFinalCostToGoHessian() const { return PN; }
+    MatrixLXX final_cost_to_go_hessian() const { return PN; }
 
     void AddCostTerm(CostFuncPtr<T, M, N> &&cost_term);
 
@@ -94,7 +94,7 @@ public:
     void AddIneqConstraint(
             ConstraintValuePtr<T, M, N, Inequality> &&constraint_value);
 
-    TypeNames GetTypeNames() const { return type_names_; }
+    TypeNames type_names() const { return type_names_; }
 
     // Re-anchors the time-indexed reference data to where the trajectory actually is: for each
     // step, project the state onto the reference line and take the reference point / heading
@@ -107,21 +107,21 @@ public:
     bool MatchConstraints(const States &x_res_seq);
     void RefreshCostReferences();
 
-    ConstraintValues<Equality> &GetEqConstraints() { return eqs_; }
+    ConstraintValues<Equality> &eq_constraints() { return eqs_; }
 
-    ConstraintValues<Inequality> &GetIneqConstraints() { return ineqs_; }
+    ConstraintValues<Inequality> &ineq_constraints() { return ineqs_; }
 
-    const ConstraintValues<Equality> &GetImmutableEqConstraints() const {
+    const ConstraintValues<Equality> &immutable_eq_constraints() const {
         return eqs_;
     }
 
-    const ConstraintValues<Inequality> &GetImmutableIneqConstraints() const {
+    const ConstraintValues<Inequality> &immutable_ineq_constraints() const {
         return ineqs_;
     }
 
-    const CostFuncs &GetCostTerms() const { return cost_terms_; }
+    const CostFuncs &cost_terms() const { return cost_terms_; }
 
-    const CostTermConfig &GetConfig() const { return config_; }
+    const CostTermConfig &config() const { return config_; }
 
 private:
     CostTermConfig config_;

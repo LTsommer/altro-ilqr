@@ -100,7 +100,7 @@ int main() {
                                              initial,
                                              u);
     Require(bool(problem), "assembly");
-    auto &costs = *problem->GetCostUnionPtr();
+    auto &costs = *problem->cost_union_ptr();
     MixModel::States x(u.size() + 1);
     x[0] = model.PrepareInitialState(initial);
     Require(Rollout(model, scene.config.steps, x, u), "initial rollout");
@@ -123,7 +123,7 @@ int main() {
     const auto &exit = qp[exit_stage];
     RawConstraintRows<double, 6, 2> rows;
     int speed = -1;
-    for (const auto &term : costs.GetImmutableIneqConstraints()) {
+    for (const auto &term : costs.immutable_ineq_constraints()) {
         if (term->GetTypeIndex() == typeid(SpeedLimitBySConstraint)) {
             speed = static_cast<int>(rows.size());
         }
@@ -144,8 +144,8 @@ int main() {
             "speed-only upper bound");
     const double initial_cap =
             exit.constraints.upper[speed] + x[exit_stage](mVel);
-    Require(HPIPMSolver().Solve(qp).Converged() &&
-                    PrimalDualIPMSolver().Solve(qp).Converged(),
+    Require(HPIPMSolver().Solve(qp).converged() &&
+                    PrimalDualIPMSolver().Solve(qp).converged(),
             "initial hard QP");
     // Independent central differences on an interior stage, with frozen references.
     const int t = 7;
@@ -183,7 +183,7 @@ int main() {
     SQPSolver solver(std::move(problem), QPSolverType::HPIPM);
     solver.Solve(initial, initial_controls, x, u);
     TrajectoryEvaluation evaluation;
-    Require(solver.GetSolverStatus() == SQPSolverStatus::Converged &&
+    Require(solver.solver_status() == SQPSolverStatus::Converged &&
                     EvaluateTrajectory(costs, x, u, evaluation) &&
                     evaluation.max_violation < 1e-5,
             "convergence");
@@ -201,7 +201,7 @@ int main() {
             "trial rechecks true speed bound");
     const auto a = HPIPMSolver().Solve(qp);
     const auto b = PrimalDualIPMSolver().Solve(qp);
-    Require(a.Converged() && b.Converged(), "real QP");
+    Require(a.converged() && b.converged(), "real QP");
     for (size_t k = 0; k < qp.size(); ++k) {
         const auto &q = qp[k];
         for (const auto *step : {&a, &b}) {
@@ -235,17 +235,17 @@ int main() {
             "construction must identify the conflicting stage");
     // The speed projection caches its previous station. Compare runs
     // starting with the same projection history, not a cold and a warm OCP.
-    const auto first_run = solver.Stats();
+    const auto first_run = solver.stats();
     MixModel::States repeated_states;
     MixModel::Controls repeated_controls;
     solver.Solve(initial, initial_controls, repeated_states, repeated_controls);
-    Require(solver.GetSolverStatus() == SQPSolverStatus::Converged &&
-                    solver.Stats().trace.size() == first_run.trace.size() &&
-                    solver.Stats().iterations == first_run.iterations &&
-                    solver.Stats().ipm_iterations == first_run.ipm_iterations,
+    Require(solver.solver_status() == SQPSolverStatus::Converged &&
+                    solver.stats().trace.size() == first_run.trace.size() &&
+                    solver.stats().iterations == first_run.iterations &&
+                    solver.stats().ipm_iterations == first_run.ipm_iterations,
             "per-solve iteration counters");
     solver.Solve(initial, initial_controls, x, u);
-    Require(solver.GetSolverStatus() == SQPSolverStatus::Converged &&
+    Require(solver.solver_status() == SQPSolverStatus::Converged &&
                     repeated_states == x && repeated_controls == u,
             "repeated solve with identical projection history");
     auto short_controls = initial_controls;
@@ -255,19 +255,19 @@ int main() {
                             model, costs, x, short_controls, rejected),
             "invalid trajectory dimensions accepted");
     solver.Solve(initial, short_controls, x, u);
-    Require(solver.GetSolverStatus() == SQPSolverStatus::InvalidInput &&
-                    x.empty() && u.empty() && solver.Stats().trace.empty(),
+    Require(solver.solver_status() == SQPSolverStatus::InvalidInput &&
+                    x.empty() && u.empty() && solver.stats().trace.empty(),
             "failed initialization retained previous output");
     auto invalid = initial_controls;
     invalid.front()(mJerk) = std::numeric_limits<double>::quiet_NaN();
     solver.Solve(initial, invalid, x, u);
-    Require(solver.GetSolverStatus() ==
+    Require(solver.solver_status() ==
                             SQPSolverStatus::InvalidInitialTrajectory &&
                     x.empty() && u.empty(),
             "nonfinite rollout accepted");
     solver.Solve(bad.front(), initial_controls, x, u);
-    Require(solver.GetSolverStatus() == SQPSolverStatus::QPBuildFailed &&
-                    solver.Stats().ipm_iterations == 0,
+    Require(solver.solver_status() == SQPSolverStatus::QPBuildFailed &&
+                    solver.stats().ipm_iterations == 0,
             "inconsistent cap reached the QP solver");
     CheckBoundaryPairs();
     return 0;

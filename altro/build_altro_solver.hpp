@@ -104,7 +104,7 @@ inline bool InitializeTrajectory(const CurvatureStart &start,
     for (int t = 0; t < static_cast<int>(ds.size()); ++t) {
         Vec2d sl;
         (void)fcs.CartCoord2FrenetCoord(Vec2d(x(kXPos), x(kYPos)), sl);
-        const double s_next = std::min(sl.x() + ds[t], fcs.GetSlength());
+        const double s_next = std::min(sl.x() + ds[t], fcs.s_length());
         const double heading_err =
                 AngleDifference(x(kTheta), fcs.GetRefCurveHeading(sl.x()));
         const double kappa_cmd = fcs.GetRefCurveCurvature(s_next) -
@@ -154,7 +154,7 @@ inline bool InitializeTrajectory(const MotionPlanningStart &start,
         Vec2d sl;
         (void)fcs.CartCoord2FrenetCoord(Vec2d(x(mXPos), x(mYPos)), sl);
         const double s_next = std::min(sl.x() + std::max(x(mVel), 0.0) * dt[t],
-                                       fcs.GetSlength());
+                                       fcs.s_length());
         const double kappa_ref = fcs.GetRefCurveCurvature(s_next);
         const double heading_err =
                 AngleDifference(x(mTheta), fcs.GetRefCurveHeading(sl.x()));
@@ -222,7 +222,7 @@ inline std::unique_ptr<ALTROSolver<double, 5, 1>> BuildALTROSolver(
 
     // 3. Build the OCP, create the registered terms, and set duals and penalties.
     auto problem = std::make_unique<Problem>();
-    problem->SetConfig(config);
+    problem->set_config(config);
     problem->SetCostUnion(std::make_unique<CostUnion<double, 5, 1>>(config));
     for (const Registry::AddCost add_cost : costs) {
         add_cost(*problem);
@@ -231,14 +231,14 @@ inline std::unique_ptr<ALTROSolver<double, 5, 1>> BuildALTROSolver(
         auto constraint_values =
                 std::make_unique<ConstraintValues>(steps.size());
         constraint_values->LoadConstraint(constraint.make(config));
-        constraint_values->SetDual(constraint.dual);
-        constraint_values->SetPenalty(constraint.penalty);
+        constraint_values->set_dual(constraint.dual);
+        constraint_values->set_penalty(constraint.penalty);
         problem->AddIneqConstraint(std::move(constraint_values));
     }
 
     auto model = std::make_unique<SmoothKappaModel>();
     const SmoothKappaModel &initial_model = *model;
-    problem->SetModel(std::move(model));
+    problem->set_model(std::move(model));
     std::cout << "all cost functions and forward model are loaded\n";
 
     // 4. Initialize x0 and u0 with the same tuned configuration as the OCP.
@@ -256,9 +256,9 @@ inline std::unique_ptr<ALTROSolver<double, 5, 1>> BuildALTROSolver(
 
     // 5. Construct the solver and apply the selected projection method.
     auto solver = std::make_unique<Solver>(std::move(problem), steps);
-    solver->SetPrintSummary(options.print_summary);
-    solver->SetUpdateConfig(options.update_config);
-    solver->SetProjectionMethod(
+    solver->set_print_summary(options.print_summary);
+    solver->set_update_config(options.update_config);
+    solver->set_projection_method(
             options.projection_override.value_or(settings->projection_method));
 
     x0 = std::move(initial_state);
@@ -307,7 +307,7 @@ inline std::unique_ptr<SolverTermRegistry<6, 2>::Problem> BuildMotionProblem(
 
     // 3. Build the OCP, create the registered terms, and set duals and penalties.
     auto problem = std::make_unique<Problem>();
-    problem->SetConfig(config);
+    problem->set_config(config);
     problem->SetCostUnion(std::make_unique<CostUnion<double, 6, 2>>(config));
     for (const Registry::AddCost add_cost : costs) {
         add_cost(*problem);
@@ -316,19 +316,19 @@ inline std::unique_ptr<SolverTermRegistry<6, 2>::Problem> BuildMotionProblem(
         auto constraint_values =
                 std::make_unique<ConstraintValues>(steps.size());
         constraint_values->LoadConstraint(constraint.make(config));
-        constraint_values->SetDual(constraint.dual);
-        constraint_values->SetPenalty(constraint.penalty);
+        constraint_values->set_dual(constraint.dual);
+        constraint_values->set_penalty(constraint.penalty);
         problem->AddIneqConstraint(std::move(constraint_values));
     }
 
     auto model = std::make_unique<MixModel>();
     const MixModel &initial_model = *model;
-    problem->SetModel(std::move(model));
-    const auto &cost_union = *problem->GetCostUnionPtr();
+    problem->set_model(std::move(model));
+    const auto &cost_union = *problem->cost_union_ptr();
     std::cout << "Nums of Inequality Constraints: "
-              << cost_union.GetImmutableIneqConstraints().size() << "\n";
+              << cost_union.immutable_ineq_constraints().size() << "\n";
     std::cout << "Nums of Equality Constraints: "
-              << cost_union.GetImmutableEqConstraints().size() << "\n";
+              << cost_union.immutable_eq_constraints().size() << "\n";
     std::cout << "all cost functions, constraints and forward "
                  "model are "
                  "loaded\n";
@@ -370,11 +370,11 @@ inline std::unique_ptr<ALTROSolver<double, 6, 2>> BuildALTROSolver(
         return nullptr;
     }
     // 5. Construct the solver and apply the selected projection method.
-    const auto &steps = problem->GetCostUnion().GetConfig().steps;
+    const auto &steps = problem->cost_union().config().steps;
     auto solver = std::make_unique<ALTROSolver<double, 6, 2>>(std::move(problem), steps);
-    solver->SetPrintSummary(options.print_summary);
-    solver->SetUpdateConfig(options.update_config);
-    solver->SetProjectionMethod(projection);
+    solver->set_print_summary(options.print_summary);
+    solver->set_update_config(options.update_config);
+    solver->set_projection_method(projection);
     return solver;
 }
 

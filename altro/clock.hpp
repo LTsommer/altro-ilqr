@@ -9,16 +9,16 @@
 
 class StopWatch {
 public:
-    StopWatch() { start(); }
+    StopWatch() { Start(); }
 
-    void start() { start_time_ = std::chrono::steady_clock::now(); }
+    void Start() { start_time_ = std::chrono::steady_clock::now(); }
 
-    uint64_t elapsed_milliseconds() {
+    uint64_t ElapsedMilliseconds() {
         const auto end_time = std::chrono::steady_clock::now();
         return std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time_).count();
     }
 
-    uint64_t elapsed_microseconds() {
+    uint64_t ElapsedMicroseconds() {
         const auto end_time = std::chrono::steady_clock::now();
         return std::chrono::duration_cast<std::chrono::microseconds>(end_time - start_time_).count();
     }

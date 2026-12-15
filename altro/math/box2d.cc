@@ -121,7 +121,7 @@ void Box2d::GetAllCorners(std::vector<Vec2d> *const corners) const {
     *corners = corners_;
 }
 
-std::vector<Vec2d> Box2d::GetAllCorners() const {
+std::vector<Vec2d> Box2d::corners() const {
     return corners_;
 }
 

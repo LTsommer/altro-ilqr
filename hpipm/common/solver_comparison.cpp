@@ -90,7 +90,7 @@ std::unique_ptr<Problem> PrepareEvaluation(
     if (!problem) {
         return nullptr;
     }
-    const auto &model = *problem->GetModel();
+    const auto &model = *problem->model();
     const auto &dt = scene.config.steps;
     MixModel::States states(dt.size() + 1);
     states.front() = model.PrepareInitialState(x0);
@@ -98,7 +98,7 @@ std::unique_ptr<Problem> PrepareEvaluation(
         std::cerr << "Invalid initial trajectory\n";
         return nullptr;
     }
-    auto &costs = *problem->GetCostUnionPtr();
+    auto &costs = *problem->cost_union_ptr();
     if (!costs.MatchConstraints(states)) {
         std::cerr << "Cannot match initial trajectory\n";
         return nullptr;
@@ -129,26 +129,26 @@ std::optional<SolverResult> SolveProblem(
     result.controls = u0;
     if (backend == "al") {
         ALILQRSolver<double, 6, 2> solver(std::move(problem), dt);
-        solver.SetUpdateConfig(options.update_config);
-        solver.SetPrintSummary(false);
+        solver.set_update_config(options.update_config);
+        solver.set_print_summary(false);
         const auto start = Clock::now();
         solver.Solve(x0, u0, result.states, result.controls);
         result.solve_time_ms = ElapsedMilliseconds(start);
-        result.iterations = solver.Stats().backward_calls;
-        result.status = solver.GetSolverStatus() == SolverStatus::OCPSolved
+        result.iterations = solver.stats().backward_calls;
+        result.status = solver.solver_status() == SolverStatus::OCPSolved
                                 ? "ok"
                                 : "al_incomplete";
     } else if (backend == "altro") {
         ALTROSolver<double, 6, 2> solver(std::move(problem), dt);
-        solver.SetUpdateConfig(options.update_config);
-        solver.SetPrintSummary(false);
-        solver.SetProjectionMethod(altro::ProjectionMethod::Riccati);
+        solver.set_update_config(options.update_config);
+        solver.set_print_summary(false);
+        solver.set_projection_method(altro::ProjectionMethod::Riccati);
         solver.UsePredictiveActiveSet();
         const auto start = Clock::now();
         const auto projection =
                 solver.Solve(x0, u0, result.states, result.controls);
         result.solve_time_ms = ElapsedMilliseconds(start);
-        result.iterations = solver.AlStats().backward_calls;
+        result.iterations = solver.al_stats().backward_calls;
         result.status =
                 projection == altro::ProjectionStatus::Converged
                         ? "ok"
@@ -158,10 +158,10 @@ std::optional<SolverResult> SolveProblem(
                                               : QPSolverType::HPIPM;
         SQPSolver solver(std::move(problem), type);
         solver.Solve(x0, u0, result.states, result.controls);
-        const auto &stats = solver.Stats();
-        result.status = SQPSolverStatusName(solver.GetSolverStatus(),
+        const auto &stats = solver.stats();
+        result.status = SQPSolverStatusName(solver.solver_status(),
                                             stats.qp_status_code);
-        switch (solver.GetSolverStatus()) {
+        switch (solver.solver_status()) {
             case SQPSolverStatus::InvalidInput:
             case SQPSolverStatus::InvalidInitialTrajectory:
             case SQPSolverStatus::EvaluationFailed:
@@ -190,7 +190,7 @@ std::optional<PathMetrics> CheckTrajectory(const altro::Scene &scene,
                                            const SolverResult &result) {
     const auto &x = result.states;
     const auto &u = result.controls;
-    auto &costs = *evaluator.GetCostUnionPtr();
+    auto &costs = *evaluator.cost_union_ptr();
     if (!costs.MatchConstraints(x)) {
         std::cerr << "Cannot match final trajectory\n";
         return std::nullopt;
@@ -201,7 +201,7 @@ std::optional<PathMetrics> CheckTrajectory(const altro::Scene &scene,
         return std::nullopt;
     }
 
-    const auto &model = *evaluator.GetModel();
+    const auto &model = *evaluator.model();
     std::vector<Vec2d> points;
     points.reserve(x.size());
     for (size_t k = 0; k < x.size(); ++k) {
@@ -333,7 +333,7 @@ int RunSolverComparison(int argc, char **argv, const std::string &config_path) {
         return 1;
     }
     if (!ExportTrajectory(
-                dir, *result, evaluator->GetCostUnion().GetConfig().velocity) ||
+                dir, *result, evaluator->cost_union().config().velocity) ||
         !ExportMetrics(dir, *result, *metrics)) {
         return 1;
     }

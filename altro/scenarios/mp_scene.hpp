@@ -223,7 +223,7 @@ inline std::optional<Scene> BuildScene(const MpScenario &scenario,
         double k = fcs->GetRefCurveCurvature(frenet_pt.x());
         double v = std::min(vel_max, std::max(std::sqrt(acc_max / k), vel_min));
         double s_front = std::max(frenet_pt.x() - buffer_dis, 0.0);
-        double s_back = std::min(frenet_pt.x() + buffer_dis, fcs->GetSlength());
+        double s_back = std::min(frenet_pt.x() + buffer_dis, fcs->s_length());
         const RoadsideObstacle left_object = i >= kNarrowLeftBegin && i <= kNarrowLeftEnd
                 ? scenario.left : (i >= 35 ? scenario.tail_left : RoadsideObstacle{});
         const RoadsideObstacle right_object = i >= kNarrowRightBegin && i <= kNarrowRightEnd
@@ -287,7 +287,7 @@ inline std::optional<Scene> BuildScene(const MpScenario &scenario,
             v0 = std::min(vel_max, std::max(std::min(v0, v), vel_min));
             s_new = s_old + v0 * delta_t + 0.5 * acc * sqr(delta_t) +
                     (1.0 / 6.0) * jerk * cube(delta_t);
-            if (s_new > fcs->GetSlength()) {
+            if (s_new > fcs->s_length()) {
                 break;
             }
             Point2D cur_point = fcs->GetRefCurvePoint(s_new);
@@ -434,7 +434,7 @@ inline std::optional<Scene> BuildScene(const MpScenario &scenario,
             s_cur += 0.5 * (v_cur + v_next) * dt[t];
             v_cur = v_next;
         }
-        config.goal_s = std::min(s_cur, fcs->GetSlength());
+        config.goal_s = std::min(s_cur, fcs->s_length());
         config.s = speed_limit_s;
         config.s.back() = s_old;
         config.terminal_l = config.bound_target_l.back();

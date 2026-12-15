@@ -38,8 +38,8 @@ sqp::SQPSolver solver(std::move(problem), sqp::QPSolverType::HPIPM);
 MixModel::States x_res_seq;
 MixModel::Controls u_res_seq;
 solver.Solve(x0, u0, x_res_seq, u_res_seq);
-const auto status = solver.GetSolverStatus();
-const auto &stats = solver.Stats();
+const auto status = solver.solver_status();
+const auto &stats = solver.stats();
 ```
 
 选择 `QPSolverType::PrimalDualIPM` 可将同一份增量 QP 交给自研内点法。若求解提前结束，输出为最后一次接受的轨迹。调用方应检查状态，QP 失败时可从 `stats.qp_status_code` 读取原始后端错误码。

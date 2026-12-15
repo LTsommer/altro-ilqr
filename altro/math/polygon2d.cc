@@ -464,7 +464,7 @@ void Polygon2d::GetAllVertices(std::vector<Vec2d> *const vertices) const {
     *vertices = points_;
 }
 
-std::vector<Vec2d> Polygon2d::GetAllVertices() const {
+std::vector<Vec2d> Polygon2d::vertices() const {
     return points_;
 }
 

@@ -80,7 +80,7 @@ private:
     //! heading and curvature of the line
     vector<std::pair<double, double>> heading_kappa;
     vector<std::pair<double, Point2D>> coarse_search_points_{};
-    void set_coarse_search_points();
+    void SetCoarseSearchPoints();
     //! Squared distance to a point on the curve (represented by the arclength s
     //! along the path )
     double SquaredDistanceToOffSetOnCurve(double s, const Point2D &cart0) const;
@@ -104,7 +104,7 @@ private:
             double s_polyfit_start = 0.0,
             double s_polyfit_end = std::numeric_limits<double>::max());
 
-    vector<std::pair<double, double>> compute_path_profile(
+    vector<std::pair<double, double>> ComputePathProfile(
             const vector<double> &x, const vector<double> &y);
 
 public:
@@ -146,9 +146,9 @@ public:
             double s_start,
             double s_end);
 
-    bool Available() const { return m_available; }
-    double GetLength() const { return m_length; }
-    vector<double> get_vec_s() { return vec_s_; }
+    bool available() const { return m_available; }
+    double length() const { return m_length; }
+    vector<double> vec_s() { return vec_s_; }
     //! Cartesian coordinate to frenet coordinate
     TRANSFORM_STATUS CartCoord2FrenetCoord(const Point2D &cart,
                                            Point2D &frenet,
@@ -196,9 +196,9 @@ public:
     //! Get the point on the ref curve using arc length
     Point2D GetRefCurvePoint(double s) const;
 
-    double GetSlength() const { return m_length; }
+    double s_length() const { return m_length; }
 
-    const std::vector<double> &GetCurveParameters() const {
+    const std::vector<double> &curve_parameters() const {
         return curvature_fit_parameters;
     }
 };

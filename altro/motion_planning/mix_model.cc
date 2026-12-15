@@ -13,7 +13,7 @@ MixModel::State MixModel::StateDifference(const State &x,
     return delta;
 }
 
-void MixModel::set_traj_info(const vector<double> &t,
+void MixModel::SetTrajInfo(const vector<double> &t,
                              const vector<double> &s,
                              const vector<double> &v,
                              const vector<double> &y) {

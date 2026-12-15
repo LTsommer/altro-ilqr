@@ -298,7 +298,7 @@ template<unsigned M, unsigned N>
 void LoadCosts(OCPInterface<double, M, N> &problem,
                const CostTermConfig &config,
                const altro::SolverTermRegistry<M, N> &registry) {
-    problem.SetConfig(config);
+    problem.set_config(config);
     problem.SetCostUnion(std::make_unique<CostUnion<double, M, N>>(config));
     for (const auto &entry : registry.costs) {
         entry.add(problem);
@@ -312,7 +312,7 @@ bool CheckRegisteredCosts(
         const typename OCPInterface<double, M, N>::MatrixZ &point) {
     OCPInterface<double, M, N> problem;
     LoadCosts(problem, config, registry);
-    const auto &terms = problem.GetCostUnion().GetCostTerms();
+    const auto &terms = problem.cost_union().cost_terms();
     bool passed = true;
     for (std::size_t i = 0; i < terms.size(); ++i) {
         const auto &term = *terms[i];
@@ -603,8 +603,8 @@ auto MakeConstraintValue(ConstraintPtr<double, M, N, Kind> constraint,
     auto value =
             std::make_unique<ConstraintValue<double, M, N, Kind>>(kTerminal);
     value->LoadConstraint(std::move(constraint));
-    value->SetDual(lambda);
-    value->SetPenalty(penalty);
+    value->set_dual(lambda);
+    value->set_penalty(penalty);
     return value;
 }
 
@@ -646,13 +646,13 @@ bool CheckRunningUnion(const CostUnion<double, M, N> &costs,
         for (const auto &constraint : constraints) {
             constraint->Gradient(kRunning, x, u);
             typename Union::MatrixZ jacobian;
-            jacobian << constraint->GradientX(), constraint->GradientU();
+            jacobian << constraint->gradient_x(), constraint->gradient_u();
             expected += constraint->ActivePenalty(kRunning) *
                         jacobian * jacobian.transpose();
         }
     };
-    add_rows(costs.GetImmutableEqConstraints());
-    add_rows(costs.GetImmutableIneqConstraints());
+    add_rows(costs.immutable_eq_constraints());
+    add_rows(costs.immutable_ineq_constraints());
     typename Union::MatrixHZ actual;
     actual << cxx, cxu, cxu.transpose(), cuu;
     if (!actual.isApprox(expected, 1e-12)) {
@@ -666,7 +666,7 @@ bool CheckRunningUnion(const CostUnion<double, M, N> &costs,
             cost_gradient.transpose(),
             [&](const auto &sample) {
                 double total = 0.0;
-                for (const auto &term : costs.GetCostTerms()) {
+                for (const auto &term : costs.cost_terms()) {
                     total += EvaluateValue(*term, kRunning, sample)(0);
                 }
                 return Scalar(total);
@@ -686,12 +686,12 @@ bool CheckRunningUnion(const CostUnion<double, M, N> &costs,
                             total = kNaN;
                             return;
                         }
-                        total += constraint->AugLagVal();
+                        total += constraint->aug_lag_value();
                     }
                 };
                 (void)costs.Evaluate(kRunning, x, u);
-                add_values(costs.GetImmutableEqConstraints());
-                add_values(costs.GetImmutableIneqConstraints());
+                add_values(costs.immutable_eq_constraints());
+                add_values(costs.immutable_ineq_constraints());
                 return Scalar(total);
             },
             kAggregateGradient);
@@ -718,7 +718,7 @@ bool CheckUnion(const CostTermConfig &config,
     using Union = CostUnion<double, M, N>;
     OCPInterface<double, M, N> problem;
     LoadCosts(problem, config, registry);
-    auto &costs = *problem.GetCostUnionPtr();
+    auto &costs = *problem.cost_union_ptr();
     for (const auto &entry : registry.constraints) {
         costs.AddIneqConstraint(
                 MakeConstraintValue(entry.make(config), 0.3, 1.7));
@@ -741,11 +741,11 @@ bool CheckUnion(const CostTermConfig &config,
                                    bool violated,
                                    bool active,
                                    const std::string &scenario) {
-        bound.SetDual(lambda);
+        bound.set_dual(lambda);
         if (!bound.Evaluate(kRunning,
                             point.template head<M>(),
                             point.template tail<N>()) ||
-            !(violated ? bound.ConsVal() > 0.01 : bound.ConsVal() < -0.01) ||
+            !(violated ? bound.constraint_value() > 0.01 : bound.constraint_value() < -0.01) ||
             bound.ActivePenalty(kRunning) != (active ? 2.3 : 0.0)) {
             std::cerr << name << ' ' << scenario
                       << ": unexpected inequality branch\n";
@@ -765,7 +765,7 @@ bool CheckUnion(const CostTermConfig &config,
     (void)costs.Evaluate(kTerminal, neighbor, zero);
     (void)costs.Evaluate(kTerminal, terminal, zero);
     costs.CalcTerminalCostToGo(terminal);
-    const auto gradient = costs.GetFinalCostToGoGradient();
+    const auto gradient = costs.final_cost_to_go_gradient();
     passed &= CheckDerivative(
             name + " terminal",
             terminal,
@@ -973,7 +973,7 @@ bool CheckHeadingSearch(double origin) {
             return false;
         }
     }
-    return term.SegmentChecks() < term.Searches() * segments.size();
+    return term.segment_checks() < term.searches() * segments.size();
 }
 
 bool CheckHeadingCache() {
@@ -994,32 +994,32 @@ bool CheckHeadingCache() {
     };
     if (!near(EvaluateValue(term, 1, z)(0), 0.05) ||
         !near(EvaluateGradient(term, 1, z)(mTheta), 1.0) || !hessian() ||
-        !near(xx(mXPos, mTheta), -1.0) || term.Searches() != 1 ||
-        term.CacheHits() != 2) {
+        !near(xx(mXPos, mTheta), -1.0) || term.searches() != 1 ||
+        term.cache_hits() != 2) {
         return false;
     }
     // Small moves can keep the segment, but the interpolation must change.
     // A chain of such moves must eventually trigger a fresh segment search.
     auto moving = term;
     auto sample = z;
-    const auto checks = moving.SegmentChecks();
+    const auto checks = moving.segment_checks();
     for (int i = 1; i <= 12; ++i) {
         sample(mXPos) = 5.0 + 0.5 * i;
         const double px = sample(mXPos);
         const double heading = px <= 10.0 ? 0.1 * px : 1.0 - 0.05 * (px - 10.0);
         const double error = sample(mTheta) - heading;
         if (!near(EvaluateValue(moving, 1, sample)(0), 5.0 * error * error) ||
-            (i == 1 && moving.SegmentChecks() != checks)) {
+            (i == 1 && moving.segment_checks() != checks)) {
             return false;
         }
     }
-    if (moving.SegmentChecks() == checks) {
+    if (moving.segment_checks() == checks) {
         return false;
     }
     // Reusing geometry must still respect a new angle and a new scale.
     z(mTheta) = 0.7;
     term.ScaleFromInitialCost(2.0, 1.0);
-    if (!near(EvaluateValue(term, 1, z)(0), 0.1) || term.Searches() != 1) {
+    if (!near(EvaluateValue(term, 1, z)(0), 0.1) || term.searches() != 1) {
         return false;
     }
     term.ResetInitialScale();
@@ -1030,7 +1030,7 @@ bool CheckHeadingCache() {
         return false;
     }
     z(mXPos) = std::nextafter(10.0, 20.0);
-    if (!hessian() || !near(xx(mXPos, mTheta), 0.5) || term.Searches() != 3) {
+    if (!hessian() || !near(xx(mXPos, mTheta), 0.5) || term.searches() != 3) {
         return false;
     }
     // A rejected trial on the final segment suppresses later cached stages.
@@ -1042,7 +1042,7 @@ bool CheckHeadingCache() {
     }
     z(mXPos) = 5.0;
     return std::isnan(EvaluateValue(term, 2, z)(0)) && hessian() &&
-           near(EvaluateValue(term, 2, z)(0), last) && term.CacheHits() == 4;
+           near(EvaluateValue(term, 2, z)(0), last) && term.cache_hits() == 4;
 }
 
 bool CheckHeadingTracking() {
@@ -1140,7 +1140,7 @@ bool CheckAdaptiveWeights() {
     x[0].head<2>() << 5.2, 8.6;
     x[1].head<2>() << 0.4, 2.2;
     costs.UpdateConfig(x);
-    const auto &terms = costs.GetCostTerms();
+    const auto &terms = costs.cost_terms();
     const auto raw = costs.SoftCosts(x, u);
     const auto near = [](double a, double b) { return std::abs(a - b) < 1e-9; };
     if (!near(altro::StartJerkFactor(0.5), 1.0) ||
@@ -1184,23 +1184,23 @@ bool CheckAdaptiveWeights() {
                     kCostHessian);
         }
     }
-    passed &= costs.GetConfig().left_comfort_dist == std::vector<double>{0.6, 0.5};
-    passed &= costs.GetConfig().right_comfort_dist == std::vector<double>{0.8, 0.7};
+    passed &= costs.config().left_comfort_dist == std::vector<double>{0.6, 0.5};
+    passed &= costs.config().right_comfort_dist == std::vector<double>{0.8, 0.7};
     std::swap(x[0], x[1]);
     // A final check must not change the weights from the last solve.
-    passed &= near(costs.GetConfig().terminal_l, 0.0);
-    const double previous_s = costs.GetConfig().s.back();
+    passed &= near(costs.config().terminal_l, 0.0);
+    const double previous_s = costs.config().s.back();
     passed &= costs.MatchConstraints(x);
-    passed &= near(costs.GetConfig().terminal_l, -0.35);
-    passed &= costs.GetConfig().s.back() > previous_s;
+    passed &= near(costs.config().terminal_l, -0.35);
+    passed &= costs.config().s.back() > previous_s;
     passed &= near(terms[0]->Weight(0), 1.0 / 11.0);
-    passed &= costs.GetConfig().left_comfort_dist == config.bound_left_comfort_dist;
-    passed &= costs.GetConfig().right_comfort_dist == config.bound_right_comfort_dist;
-    passed &= costs.GetConfig().left_safe_dist == config.bound_left_safe_dist;
+    passed &= costs.config().left_comfort_dist == config.bound_left_comfort_dist;
+    passed &= costs.config().right_comfort_dist == config.bound_right_comfort_dist;
+    passed &= costs.config().left_safe_dist == config.bound_left_safe_dist;
     auto invalid = x;
     invalid.back()(0) = kNaN;
     passed &= !costs.MatchConstraints(invalid);
-    passed &= costs.GetConfig().left_comfort_dist == config.bound_left_comfort_dist;
+    passed &= costs.config().left_comfort_dist == config.bound_left_comfort_dist;
     auto bad = config;
     bad.bound_right_comfort_dist.clear();
     passed &= !Union(bad).MatchConstraints(x);
@@ -1352,7 +1352,7 @@ bool CheckCurvedSpeedLimit() {
             config.ref_x,
             std::vector<double>(config.ref_x.size(), 0.0),
             params);
-    const double end_s = straight.GetSlength();
+    const double end_s = straight.s_length();
     const SpeedLimitBySConstraint endpoint_limit(
             config, &straight, {0.0, end_s}, {6.0, 6.0 + kLimitSlope * end_s});
     for (double endpoint : {0.0, end_s}) {

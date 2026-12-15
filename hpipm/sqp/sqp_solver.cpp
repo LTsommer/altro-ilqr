@@ -95,8 +95,8 @@ void SQPSolver::Solve(const State &x0,
     const auto start = Clock::now();
     status_ = SQPSolverStatus::Unsolved;
     stats_ = {};
-    const auto &model = *Problem().GetModel();
-    const auto &steps = Problem().GetCostUnion().GetConfig().steps;
+    const auto &model = *problem().model();
+    const auto &steps = problem().cost_union().config().steps;
     const auto fail_initialization = [&](SQPSolverStatus status) {
         status_ = status;
         x_res_seq.clear();
@@ -128,8 +128,8 @@ void SQPSolver::Solve(const State &x0,
 
 SQPSolverStatus SQPSolver::GenerateTrajectory(SQPSolverState &state,
                                               Clock::time_point start) {
-    const auto &model = *Problem().GetModel();
-    auto &costs = *Problem().GetCostUnionPtr();
+    const auto &model = *problem().model();
+    auto &costs = *problem().cost_union_ptr();
     // Warm starts are confined to consecutive QPs in this solve.
     HPIPMSolver hpipm_solver;
     PrimalDualIPMSolver primal_dual_solver;
@@ -169,7 +169,7 @@ SQPSolverStatus SQPSolver::GenerateTrajectory(SQPSolverState &state,
         stats_.qp_time_ms += ElapsedMilliseconds(timer);
         stats_.ipm_iterations += direction.iterations;
         stats_.qp_status_code = direction.status_code;
-        if (!direction.Converged()) {
+        if (!direction.converged()) {
             return SQPSolverStatus::QPSolveFailed;
         }
 
@@ -199,8 +199,8 @@ SQPSolverStatus SQPSolver::GenerateTrajectory(SQPSolverState &state,
 SQPSolver::LineSearchResult SQPSolver::LineSearch(const QPSolution &direction,
                                                   double directional_derivative,
                                                   SQPSolverState &state) const {
-    const auto &costs = Problem().GetCostUnion();
-    const auto &model = *Problem().GetModel();
+    const auto &costs = problem().cost_union();
+    const auto &model = *problem().model();
     const auto &current = state.evaluation;
     for (double alpha = 1.0; alpha >= kMinStepSize; alpha *= 0.5) {
         for (size_t t = 0; t < state.u_seq.size(); ++t) {
@@ -211,7 +211,7 @@ SQPSolver::LineSearchResult SQPSolver::LineSearch(const QPSolution &direction,
         // The QP predicts dx using linearized dynamics. Apply only du and
         // recompute the trial states with the nonlinear vehicle model.
         if (!Rollout(model,
-                     costs.GetConfig().steps,
+                     costs.config().steps,
                      state.trial_states,
                      state.trial_controls)) {
             continue;

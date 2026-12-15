@@ -37,7 +37,7 @@ public:
 
     virtual inline State ForwardCalculation(const State &state, const Control &u, const double step) const = 0;
 
-    virtual inline void SetTimer(const double timer) = 0;
+    virtual inline void set_timer(const double timer) = 0;
 
     virtual inline void UpdateTimer(const double dt) = 0;
 
