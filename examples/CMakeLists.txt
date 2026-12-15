@@ -1,0 +1,16 @@
+add_library(path_validation STATIC path_validation.cpp)
+target_link_libraries(path_validation PUBLIC planning_common)
+
+add_executable(alilqr curvature_smoothing.cpp)
+add_executable(mp motion_planning.cpp)
+foreach(solver_app IN ITEMS alilqr mp)
+    set(default_config "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/${solver_app}.conf")
+    configure_file("${PROJECT_SOURCE_DIR}/config/${solver_app}.conf" "${default_config}" COPYONLY)
+    target_sources(${solver_app} PRIVATE solver_cli.cpp)
+    target_compile_definitions(${solver_app} PRIVATE ALTRO_DEFAULT_CONFIG="${default_config}")
+    target_link_libraries(${solver_app} PRIVATE altro_solver motion_planning path_validation)
+endforeach()
+
+add_executable(sqp_mp sqp_mp.cpp solver_comparison.cpp)
+target_link_libraries(sqp_mp PRIVATE motion_sqp altro_solver path_validation)
+target_compile_definitions(sqp_mp PRIVATE MP_CONFIG="${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/mp.conf")

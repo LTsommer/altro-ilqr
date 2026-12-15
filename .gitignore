@@ -3,3 +3,6 @@ notes/
 
 # 构建产物
 build/
+
+# Machine-specific CMake presets
+/CMakeUserPresets.json

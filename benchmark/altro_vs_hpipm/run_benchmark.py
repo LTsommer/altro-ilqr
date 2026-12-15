@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 
 BACKENDS = ("al", "altro", "official", "native")
-SCENES = Path(__file__).resolve().parents[2] / "altro/scenarios/mp_scenarios.h"
+SCENES = Path(__file__).resolve().parents[2] / "examples/scenarios/mp_scenarios.h"
 
 
 def read_csv(path):
