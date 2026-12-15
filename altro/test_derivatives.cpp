@@ -79,25 +79,28 @@ bool CheckDynamics(const std::string &name,
                    const typename Model::State &x,
                    const typename Model::Control &u,
                    double step) {
+    typename Model::A fx;
+    typename Model::B fu;
+    model.Jacobians(x, u, step, fx, fu);
     const auto nominal = model.ForwardCalculation(x, u, step);
-    bool passed = CheckDerivative(
-            name + " JacobianX",
-            x,
-            model.JacobianX(x, u, step),
-            [&](const auto &state) {
-                return model.StateDifference(
-                        model.ForwardCalculation(state, u, step), nominal);
-            },
-            kDynamicsJacobian);
-    passed &= CheckDerivative(
-            name + " JacobianU",
-            u,
-            model.JacobianU(x, u, step),
-            [&](const auto &control) {
-                return model.StateDifference(
-                        model.ForwardCalculation(x, control, step), nominal);
-            },
-            kDynamicsJacobian);
+    const auto vary_state = [&](const auto &state) {
+        return model.StateDifference(
+                model.ForwardCalculation(state, u, step), nominal);
+    };
+    const auto vary_control = [&](const auto &control) {
+        return model.StateDifference(
+                model.ForwardCalculation(x, control, step), nominal);
+    };
+    bool passed = CheckDerivative(name + " JacobianX", x,
+                                  model.JacobianX(x, u, step), vary_state,
+                                  kDynamicsJacobian);
+    passed &= CheckDerivative(name + " JacobianU", u,
+                              model.JacobianU(x, u, step), vary_control,
+                              kDynamicsJacobian);
+    passed &= CheckDerivative(name + " combined fx", x, fx, vary_state,
+                              kDynamicsJacobian);
+    passed &= CheckDerivative(name + " combined fu", u, fu, vary_control,
+                              kDynamicsJacobian);
     return passed;
 }
 
@@ -618,18 +621,44 @@ bool CheckRunningUnion(const CostUnion<double, M, N> &costs,
     typename Union::State neighbor = x;
     neighbor(kXPos) += 0.02;
     (void)costs.Evaluate(kRunning, neighbor, u);
-    // CalcAugLagConstraintGradient uses the residual cached by the preceding Evaluate.
+    // CalcAugLagConstraintDerivatives uses the residual cached by the preceding Evaluate.
     (void)costs.Evaluate(kRunning, x, u);
     costs.CalcCostGradient(kRunning,
                            x,
                            u,
                            cost_gradient.template head<M>(),
                            cost_gradient.template tail<N>());
-    costs.CalcAugLagConstraintGradient(kRunning,
-                                       x,
-                                       u,
-                                       al_gradient.template head<M>(),
-                                       al_gradient.template tail<N>());
+    typename Union::MatrixLXX cxx;
+    typename Union::MatrixLUU cuu;
+    typename Union::MatrixLXU cxu;
+    costs.CalcAugLagConstraintDerivatives(kRunning,
+                                          x,
+                                          u,
+                                          al_gradient.template head<M>(),
+                                          al_gradient.template tail<N>(),
+                                          cxx,
+                                          cuu,
+                                          cxu);
+    // Independently assemble the full Gauss-Newton matrix from the
+    // individual rows, including inactive and positive-dual branches.
+    typename Union::MatrixHZ expected = Union::MatrixHZ::Zero();
+    const auto add_rows = [&](const auto &constraints) {
+        for (const auto &constraint : constraints) {
+            constraint->Gradient(kRunning, x, u);
+            typename Union::MatrixZ jacobian;
+            jacobian << constraint->GradientX(), constraint->GradientU();
+            expected += constraint->ActivePenalty(kRunning) *
+                        jacobian * jacobian.transpose();
+        }
+    };
+    add_rows(costs.GetImmutableEqConstraints());
+    add_rows(costs.GetImmutableIneqConstraints());
+    typename Union::MatrixHZ actual;
+    actual << cxx, cxu, cxu.transpose(), cuu;
+    if (!actual.isApprox(expected, 1e-12)) {
+        std::cerr << name << " augmented Hessian mismatch\n";
+        return false;
+    }
 
     bool passed = CheckDerivative(
             name + " costs",
@@ -967,6 +996,24 @@ bool CheckHeadingCache() {
         !near(EvaluateGradient(term, 1, z)(mTheta), 1.0) || !hessian() ||
         !near(xx(mXPos, mTheta), -1.0) || term.Searches() != 1 ||
         term.CacheHits() != 2) {
+        return false;
+    }
+    // Small moves can keep the segment, but the interpolation must change.
+    // A chain of such moves must eventually trigger a fresh segment search.
+    auto moving = term;
+    auto sample = z;
+    const auto checks = moving.SegmentChecks();
+    for (int i = 1; i <= 12; ++i) {
+        sample(mXPos) = 5.0 + 0.5 * i;
+        const double px = sample(mXPos);
+        const double heading = px <= 10.0 ? 0.1 * px : 1.0 - 0.05 * (px - 10.0);
+        const double error = sample(mTheta) - heading;
+        if (!near(EvaluateValue(moving, 1, sample)(0), 5.0 * error * error) ||
+            (i == 1 && moving.SegmentChecks() != checks)) {
+            return false;
+        }
+    }
+    if (moving.SegmentChecks() == checks) {
         return false;
     }
     // Reusing geometry must still respect a new angle and a new scale.

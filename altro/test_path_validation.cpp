@@ -13,6 +13,16 @@ int main() {
                                          {{{9, 1}, {9, -1}, {11, -1}, {11, 1}}},
                                          1.0};
 
+    auto buffered = scene;
+    buffered.min_obstacle_clearance = 0.15;
+    // Endpoints are clear. The segment passes the flat face of the obstacle.
+    if (!altro::ValidatePath(buffered, {{2, 2.149}, {18, 2.149}}) ||
+        altro::ValidatePath(buffered, {{2, 2.15}, {18, 2.15}}) ||
+        altro::ValidatePath(buffered, {{2, 2.95}, {18, 2.95}})) {
+        std::cerr << "Obstacle-only swept clearance threshold failed\n";
+        return EXIT_FAILURE;
+    }
+
     const double nan = std::numeric_limits<double>::quiet_NaN();
     struct TestCase {
         const char *name;

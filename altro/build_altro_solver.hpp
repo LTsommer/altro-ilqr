@@ -270,7 +270,7 @@ inline std::unique_ptr<ALTROSolver<double, 5, 1>> BuildALTROSolver(
 // boundaries and speed limits. config.steps contains time increments (dt).
 // SpeedLimitBySConstraint borrows fcs, so the scene must keep it alive through
 // the caller's Solve() (step 7).
-inline std::unique_ptr<ALTROSolver<double, 6, 2>> BuildALTROSolver(
+inline std::unique_ptr<SolverTermRegistry<6, 2>::Problem> BuildMotionProblem(
         const SolverBuildOptions &options,
         const CostTermConfig &scene_config,
         const MotionPlanningStart &start,
@@ -278,7 +278,8 @@ inline std::unique_ptr<ALTROSolver<double, 6, 2>> BuildALTROSolver(
         const std::vector<double> &speed_limit_s,
         const std::vector<double> &speed_limit_v,
         MixModel::State &x0,
-        MixModel::Controls &u0) {
+        MixModel::Controls &u0,
+        ProjectionMethod *projection = nullptr) {
     // 1. Get the term registry for this model.
     const auto registry =
             MotionPlanningTermRegistry(fcs, speed_limit_s, speed_limit_v);
@@ -286,7 +287,6 @@ inline std::unique_ptr<ALTROSolver<double, 6, 2>> BuildALTROSolver(
     using Problem = Registry::Problem;
 
     // 2. Load and validate the ordered term lists and tuning.
-    using Solver = ALTROSolver<double, 6, 2>;
     using ConstraintValues = ConstraintValue<double, 6, 2, Inequality>;
     assert(!scene_config.steps.empty());
     SolverConfig file(options.config_path);
@@ -334,8 +334,8 @@ inline std::unique_ptr<ALTROSolver<double, 6, 2>> BuildALTROSolver(
                  "loaded\n";
 
     // 4. Initialize x0 and u0 with the same tuned configuration as the OCP.
-    Solver::State initial_state;
-    Solver::Controls initial_controls(steps.size(), Solver::Control::Zero());
+    MixModel::State initial_state;
+    MixModel::Controls initial_controls(steps.size(), MixModel::Control::Zero());
     if (!detail::InitializeTrajectory(start,
                                       fcs,
                                       config,
@@ -346,15 +346,35 @@ inline std::unique_ptr<ALTROSolver<double, 6, 2>> BuildALTROSolver(
     }
     assert(initial_controls.size() == steps.size());
 
-    // 5. Construct the solver and apply the selected projection method.
-    auto solver = std::make_unique<Solver>(std::move(problem), steps);
-    solver->SetPrintSummary(options.print_summary);
-    solver->SetUpdateConfig(options.update_config);
-    solver->SetProjectionMethod(
-            options.projection_override.value_or(settings->projection_method));
-
+    if (projection != nullptr) {
+        *projection = options.projection_override.value_or(settings->projection_method);
+    }
     x0 = std::move(initial_state);
     u0 = std::move(initial_controls);
+    return problem;
+}
+
+inline std::unique_ptr<ALTROSolver<double, 6, 2>> BuildALTROSolver(
+        const SolverBuildOptions &options,
+        const CostTermConfig &scene_config,
+        const MotionPlanningStart &start,
+        const FrenetCoordinateSystem &fcs,
+        const std::vector<double> &speed_limit_s,
+        const std::vector<double> &speed_limit_v,
+        MixModel::State &x0,
+        MixModel::Controls &u0) {
+    ProjectionMethod projection;
+    auto problem = BuildMotionProblem(options, scene_config, start, fcs,
+                                      speed_limit_s, speed_limit_v, x0, u0, &projection);
+    if (!problem) {
+        return nullptr;
+    }
+    // 5. Construct the solver and apply the selected projection method.
+    const auto &steps = problem->GetCostUnion().GetConfig().steps;
+    auto solver = std::make_unique<ALTROSolver<double, 6, 2>>(std::move(problem), steps);
+    solver->SetPrintSummary(options.print_summary);
+    solver->SetUpdateConfig(options.update_config);
+    solver->SetProjectionMethod(projection);
     return solver;
 }
 

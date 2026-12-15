@@ -47,12 +47,14 @@ double ALILQRSolver<T, M, N>::InitTraj(
     // Extra initialization
     ilqr_state->x0_ = x_0;
     ilqr_state->x_seq_[0] = x_0;
-    ilqr_state->u_seq_ = u_0;
+    ilqr_state->trial_u_seq_ = u_0;
     ilqr_state->dV_ = Vector2d::Zero();
 
-    // Call forward_pass to get xs, us, cost
-    double cost_ini = RollOut(ilqr_state->x0_, ilqr_state->u_seq_, ilqr_state);
-    ilqr_state->cost_ = cost_ini;
+    // The first rollout uses u0 with zero feedback gains. Its result becomes
+    // the nominal trajectory for the first backward pass.
+    ilqr_state->cost_ = RollOut(ilqr_state);
+    ilqr_state->x_seq_.swap(ilqr_state->trial_x_seq_);
+    ilqr_state->u_seq_.swap(ilqr_state->trial_u_seq_);
 
     return ilqr_state->cost_;
 }
@@ -109,8 +111,6 @@ void ALILQRSolver<T, M, N>::GenerateTrajectory(
 
         // Inner loop: plain iLQR on the current augmented Lagrangian.
         for (int iter = 0; iter < kMaxIter_; ++iter, ++total_iters) {
-            const States x_old = ilqr_state->x_seq_;
-            const Controls u_old = ilqr_state->u_seq_;
 
             //--------------------------------------------------------------------------
             // STEP 1: Differentiate dynamics and cost along new trajectory
@@ -161,9 +161,7 @@ void ALILQRSolver<T, M, N>::GenerateTrajectory(
             double expected = 0.0; // expected cost reduction
             double new_cost = 0.0; // cost after forward pass
             ++stats_.searches;
-            const bool is_fwd_pass_done = ForwardProcess(x_old,
-                                                         u_old,
-                                                         &new_cost,
+            const bool is_fwd_pass_done = ForwardProcess(&new_cost,
                                                          &dcost,
                                                          &expected,
                                                          &ratio,
@@ -348,8 +346,6 @@ void ALILQRSolver<T, M, N>::UpdateConvergenceState() {
 
 template<typename T, unsigned int M, unsigned int N>
 bool ALILQRSolver<T, M, N>::ForwardProcess(
-        const States &x_old,
-        const Controls &u_old,
         double *new_cost,
         double *dcost,
         double *expected,
@@ -359,13 +355,15 @@ bool ALILQRSolver<T, M, N>::ForwardProcess(
     double alpha = 1.0;
     double gamma = 0.5;
     for (int i = 0; i < 20; ++i) {
-        Controls u_plu_seq_feedforward = ilqr_state->u_seq_;
+        // Start each trial from the same nominal controls. RollOut adds feedback
+        // in place, so reusing the previous trial's values would apply it twice.
+        auto &trial_u = ilqr_state->trial_u_seq_;
         for (int j = 0; j < static_cast<int>(ilqr_state->u_seq_.size()); j++) {
-            u_plu_seq_feedforward[j] += ilqr_state->k_[j] * alpha;
+            trial_u[j] = ilqr_state->u_seq_[j] + ilqr_state->k_[j] * alpha;
         }
 
         ++stats_.trials;
-        *new_cost = RollOut(ilqr_state->x0_, u_plu_seq_feedforward, ilqr_state);
+        *new_cost = RollOut(ilqr_state);
         // A trial whose state, control or cost is not finite is rejected explicitly (it used to
         // be rejected only because comparisons with NaN are false).
         if (!std::isfinite(*new_cost)) {
@@ -373,8 +371,6 @@ bool ALILQRSolver<T, M, N>::ForwardProcess(
                 cout << "Line search: alpha = " << alpha
                      << " gives a non-finite trajectory, rejected\n";
             }
-            ilqr_state->x_seq_ = x_old;
-            ilqr_state->u_seq_ = u_old;
             alpha *= gamma;
             continue;
         }
@@ -397,32 +393,27 @@ bool ALILQRSolver<T, M, N>::ForwardProcess(
         if (*ratio > kRatioMin_) {
             is_fwd_pass_done = true;
             DecreaseRho(ilqr_state->drho_, ilqr_state->rho_);
-            ilqr_state->cost_ = *new_cost; // accept step
+            // Accept states and controls together. Rejected trials leave both
+            // nominal sequences intact, even if a rollout stopped early.
+            ilqr_state->x_seq_.swap(ilqr_state->trial_x_seq_);
+            ilqr_state->u_seq_.swap(ilqr_state->trial_u_seq_);
+            ilqr_state->cost_ = *new_cost;
             break;
         }
-        // Line search failed for this alpha, so reset x_seq
-        // and u_seq since they are updated in roll_out()
-        ilqr_state->x_seq_ = x_old;
-        ilqr_state->u_seq_ = u_old;
         alpha *= gamma;
     }
 
     return is_fwd_pass_done;
 }
 
-/*
-  Forward roll out of states using original dynamics
-    INPUTS
-      x0: M * 1, initial state
-      u: N * 1 * T, control input used in roll out
-    OUTPUTS
-      total_cost: double, total cost value after roll out
-*/
+// Apply feedback in place to the trial controls and propagate trial states.
+// The caller only accepts a completed rollout.
 template<typename T, unsigned int M, unsigned int N>
 double ALILQRSolver<T, M, N>::RollOut(
-        const State &x0,
-        const Controls &u,
         ILQRSolverState<T, M, N> *ilqr_state) const {
+    const auto &x0 = ilqr_state->x0_;
+    auto &x_new = ilqr_state->trial_x_seq_;
+    auto &u = ilqr_state->trial_u_seq_;
     double total_cost = 0;
     const auto &problem = Problem();
     const auto &model = problem.GetModel();
@@ -431,12 +422,12 @@ double ALILQRSolver<T, M, N>::RollOut(
     Control u_curr;
 
     const uint32_t step_nums = step_sizes_.size();
-    States x_new(step_nums + 1);
     x_new[0] = x0;
     for (int t = 0; t < static_cast<int>(step_nums); t++) {
         u_curr = u[t];
         if (ilqr_state->K_.size() > 0) {
-            // apply LQR control gains after first iteration
+            // u_trial = u_nominal + alpha * k + K * (x_trial - x_nominal).
+            // StateDifference handles heading wrap before K is applied.
             u_curr += ilqr_state->K_[t] *
                       model->StateDifference(x_new[t], ilqr_state->x_seq_[t]);
         }
@@ -446,7 +437,7 @@ double ALILQRSolver<T, M, N>::RollOut(
             return std::numeric_limits<double>::infinity();
         }
 
-        ilqr_state->u_seq_[t] = u_curr; // no clamping since no control limit
+        u[t] = u_curr;
         total_cost += problem.Evaluate(t, x_curr, u_curr);
         x_curr = model->ForwardCalculation(x_curr, u_curr, step_sizes_[t]);
         x_new[t + 1] = x_curr;
@@ -455,7 +446,6 @@ double ALILQRSolver<T, M, N>::RollOut(
     if (!x_new[step_nums].allFinite()) {
         return std::numeric_limits<double>::infinity();
     }
-    ilqr_state->x_seq_ = x_new;
     total_cost +=
             problem.Evaluate(step_nums, x_new[step_nums], Control::Zero());
     return total_cost;
@@ -484,7 +474,7 @@ bool ALILQRSolver<T, M, N>::BackwardProcess(
     int reg_count = 0;
 
     while (true) {
-        bool is_cost_psd = true;
+        bool positive_definite = true;
         ilqr_state->dV_.setZero();
         for (int i = static_cast<int>(step_nums - 1); i >= 0; i--) {
             // backward from the end
@@ -500,36 +490,38 @@ bool ALILQRSolver<T, M, N>::BackwardProcess(
                                (ilqr_state->fx_[i].transpose() *
                                 ilqr_state->Vxx_[i + 1] * ilqr_state->fx_[i]) +
                                ilqr_state->cxx_[i];
+            // With A = fx and B = fu, the future cost contributes B' Vxx A to
+            // Qux and B' Vxx B to Quu. Both use Vxx from the next stage.
+            const MatrixLUX BtV =
+                    ilqr_state->fu_[i].transpose() * ilqr_state->Vxx_[i + 1];
             ilqr_state->Qux_ = ilqr_state->lxu_[i].transpose() +
-                               (ilqr_state->fu_[i].transpose() *
-                                ilqr_state->Vxx_[i + 1] * ilqr_state->fx_[i]) +
+                               BtV * ilqr_state->fx_[i] +
                                ilqr_state->cxu_[i].transpose();
-            ilqr_state->Quu_ = ilqr_state->luu_[i] +
-                               (ilqr_state->fu_[i].transpose() *
-                                ilqr_state->Vxx_[i + 1] * ilqr_state->fu_[i]) +
+            ilqr_state->Quu_ = ilqr_state->luu_[i] + BtV * ilqr_state->fu_[i] +
                                ilqr_state->cuu_[i];
 
-            // Similar to equations 10a and 10b in [Tassa 2012]. Note that
-            // regularization is different from the paper but consistent
-            // with Tassa's Matlab implementation)
-            // improved regularization QuuF = Quu + mu * I
+            // Use rho to stabilize the gain solve. Keep the original Quu below
+            // when evaluating the predicted cost change and updating Vx and Vxx.
             ilqr_state->QuuF_ =
                     ilqr_state->Quu_ + ilqr_state->rho_ * MatrixLUU::Identity();
 
-            // The following method is only efficient when n <= 4
-            MatrixLUU QuuF_inv;
-            double QuuF_det;
-            bool QuuF_invertible;
-            double tol = 1.0e-6;
-            auto start = std::chrono::steady_clock::now();
-            ilqr_state->QuuF_.computeInverseAndDetWithCheck(
-                    QuuF_inv, QuuF_det, QuuF_invertible, tol);
-            if (!QuuF_invertible) {
-                is_cost_psd = false;
-                break; // QuuF is not positive definite, need to increase lambda
+            // An invertible Quu can still have a negative curvature direction.
+            // For a 2x2 symmetric matrix, Sylvester's criterion requires both
+            // H(0,0) > 0 and det(H) > 0. For 1x1 they coincide. Keep the existing
+            // determinant floor to reject nearly singular control blocks.
+            static_assert(N == 1 || N == 2, "Check all leading minors for larger controls");
+            constexpr double kMinDeterminant = 1.0e-6;
+            const auto &regularized = ilqr_state->QuuF_;
+            const MatrixLUU symmetric = 0.5 * (regularized + regularized.transpose());
+            const double determinant = symmetric.determinant();
+            if (symmetric(0, 0) <= 0.0 || !std::isfinite(determinant) ||
+                determinant <= kMinDeterminant) {
+                positive_definite = false;
+                break;
             }
 
             // Compute the control gain
+            const MatrixLUU QuuF_inv = regularized.inverse();
             ilqr_state->k_i_ = -QuuF_inv * ilqr_state->Qu_;
             ilqr_state->K_i_ = -QuuF_inv * ilqr_state->Qux_;
 
@@ -559,10 +551,12 @@ bool ALILQRSolver<T, M, N>::BackwardProcess(
             ilqr_state->K_[i] = ilqr_state->K_i_;
         }
 
-        if (is_cost_psd) {
+        if (positive_definite) {
             return true;
         }
-        // rho is clamped at krhoMax_, so once it is there retrying cannot help.
+        // Changing rho changes downstream gains and thus Vxx at this stage.
+        // Restart at the terminal cost before trying a forward step. Allow one
+        // attempt at the cap even if IncreaseRho reaches it on this retry.
         const bool rho_at_max = ilqr_state->rho_ >= krhoMax_;
         IncreaseRho(ilqr_state->drho_, ilqr_state->rho_);
         if (rho_at_max or ++reg_count > kMaxRegCount_) {
@@ -607,28 +601,31 @@ template<typename T, unsigned M, unsigned N>
 void ALILQRSolver<T, M, N>::InitializeILQRSolverState(
         ILQRSolverState<T, M, N> *ilqr_state) const {
     const uint32_t step_nums = step_sizes().size();
-    States x = ilqr_state->x_seq();
-    Controls u = ilqr_state->u_seq();
+    const States &x = ilqr_state->x_seq();
+    const Controls &u = ilqr_state->u_seq();
     CalcKinematicsDerivatives(x, u, &(ilqr_state->fx_), &(ilqr_state->fu_));
     const auto &cost_union = Problem().GetCostUnionPtr();
     for (int t = 0; t < static_cast<int>(step_nums); ++t) {
+        // Refresh the constraint residuals at the nominal point. The derivative
+        // pass reads these cached values when selecting active penalties.
         (void)cost_union->Evaluate(t, x[t], u[t]);
         cost_union->CalcCostGradient(
                 t, x[t], u[t], ilqr_state->lx_[t], ilqr_state->lu_[t]);
-        cost_union->CalcAugLagConstraintGradient(
-                t, x[t], u[t], ilqr_state->cx_[t], ilqr_state->cu_[t]);
         cost_union->CalcCostHessian(t,
                                     x[t],
                                     u[t],
                                     ilqr_state->lxx_[t],
                                     ilqr_state->luu_[t],
                                     ilqr_state->lxu_[t]);
-        cost_union->CalcAugLagConstraintHessian(t,
-                                                x[t],
-                                                u[t],
-                                                ilqr_state->cxx_[t],
-                                                ilqr_state->cuu_[t],
-                                                ilqr_state->cxu_[t]);
+        cost_union->CalcAugLagConstraintDerivatives(
+                t,
+                x[t],
+                u[t],
+                ilqr_state->cx_[t],
+                ilqr_state->cu_[t],
+                ilqr_state->cxx_[t],
+                ilqr_state->cuu_[t],
+                ilqr_state->cxu_[t]);
     }
     cost_union->CalcTerminalCostToGo(x[step_nums]);
     ilqr_state->Vx_[step_nums] = cost_union->GetFinalCostToGoGradient();
@@ -643,8 +640,7 @@ void ALILQRSolver<T, M, N>::CalcKinematicsDerivatives(const States &x,
     const uint32_t step_nums = step_sizes().size();
     const auto &model = Problem().GetModel();
     for (int t = 0; t < static_cast<int>(step_nums); t++) {
-        (*f_x)[t] = model->JacobianX(x[t], u[t], step_sizes_[t]);
-        (*f_u)[t] = model->JacobianU(x[t], u[t], step_sizes_[t]);
+        model->Jacobians(x[t], u[t], step_sizes_[t], (*f_x)[t], (*f_u)[t]);
     }
 }
 

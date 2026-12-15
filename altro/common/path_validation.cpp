@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
-#include <stdexcept>
 #include <utility>
 
 namespace altro {
@@ -14,16 +13,24 @@ namespace {
 
 using Points = std::vector<Vec2d>;
 
-Vec2d RoadPoint(const FrenetCoordinateSystem &fcs, double s, double offset) {
+bool AppendRoadPoint(const FrenetCoordinateSystem &fcs,
+                     double s,
+                     double offset,
+                     std::size_t index,
+                     Points &points) {
     Vec2d point;
-    if (fcs.FrenetCoord2CartCoord(Vec2d(s, offset), point) !=
-        TRANSFORM_SUCCESS) {
-        throw std::invalid_argument("Cannot construct scene road geometry");
+    if (!std::isfinite(s) || !std::isfinite(offset) ||
+        fcs.FrenetCoord2CartCoord(Vec2d(s, offset), point) != TRANSFORM_SUCCESS ||
+        !std::isfinite(point.x()) || !std::isfinite(point.y())) {
+        std::cerr << "Cannot construct scene road geometry at sample "
+                  << index << ", s=" << s << ", offset=" << offset << '\n';
+        return false;
     }
-    return point;
+    points.push_back(point);
+    return true;
 }
 
-void AppendRoadsideObstacles(const FrenetCoordinateSystem &fcs,
+bool AppendRoadsideObstacles(const FrenetCoordinateSystem &fcs,
                              const std::vector<RoadBoundarySample> &samples,
                              const Points &boundary,
                              double lane_half_width,
@@ -46,7 +53,9 @@ void AppendRoadsideObstacles(const FrenetCoordinateSystem &fcs,
             polygon.push_back(boundary[first - 1]);
         }
         while (i < samples.size() && offset(samples[i]) != nominal) {
-            polygon.push_back(RoadPoint(fcs, samples[i].s, offset(samples[i])));
+            if (!AppendRoadPoint(fcs, samples[i].s, offset(samples[i]), i, polygon)) {
+                return false;
+            }
             ++i;
         }
         if (i < samples.size()) {
@@ -57,6 +66,7 @@ void AppendRoadsideObstacles(const FrenetCoordinateSystem &fcs,
         }
         obstacles.push_back(std::move(polygon));
     }
+    return true;
 }
 
 void RecordClearance(PathClearance &closest,
@@ -120,7 +130,7 @@ bool FinitePoints(const Points &points) {
 
 } // namespace
 
-PathSceneGeometry BuildPathSceneGeometry(
+std::optional<PathSceneGeometry> BuildPathSceneGeometry(
         const FrenetCoordinateSystem &fcs,
         double lane_half_width,
         double vehicle_radius,
@@ -129,6 +139,13 @@ PathSceneGeometry BuildPathSceneGeometry(
     scene.vehicle_radius = vehicle_radius;
     if (samples.empty()) {
         return scene;
+    }
+
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+        if (!std::isfinite(samples[i].s)) {
+            std::cerr << "Invalid road station at sample " << i << '\n';
+            return std::nullopt;
+        }
     }
 
     // Extend the nominal road beyond the plotted horizon using the full reference curve.
@@ -149,24 +166,20 @@ PathSceneGeometry BuildPathSceneGeometry(
 
     scene.left_boundary.reserve(full_samples.size());
     scene.right_boundary.reserve(full_samples.size());
-    for (const auto &sample : full_samples) {
-        scene.left_boundary.push_back(
-                RoadPoint(fcs, sample.s, lane_half_width));
-        scene.right_boundary.push_back(
-                RoadPoint(fcs, sample.s, -lane_half_width));
+    for (std::size_t i = 0; i < full_samples.size(); ++i) {
+        const double s = full_samples[i].s;
+        if (!AppendRoadPoint(fcs, s, lane_half_width, i, scene.left_boundary) ||
+            !AppendRoadPoint(fcs, s, -lane_half_width, i, scene.right_boundary)) {
+            return std::nullopt;
+        }
     }
-    AppendRoadsideObstacles(fcs,
-                            full_samples,
-                            scene.left_boundary,
-                            lane_half_width,
-                            true,
-                            scene.obstacles);
-    AppendRoadsideObstacles(fcs,
-                            full_samples,
-                            scene.right_boundary,
-                            lane_half_width,
-                            false,
-                            scene.obstacles);
+    for (bool left : {true, false}) {
+        const auto &boundary = left ? scene.left_boundary : scene.right_boundary;
+        if (!AppendRoadsideObstacles(fcs, full_samples, boundary,
+                                     lane_half_width, left, scene.obstacles)) {
+            return std::nullopt;
+        }
+    }
     return scene;
 }
 
@@ -184,9 +197,10 @@ std::optional<PathValidationFailure> ValidatePath(
     if (scene.left_boundary.size() < 2 || scene.right_boundary.size() < 2 ||
         !FinitePoints(scene.left_boundary) ||
         !FinitePoints(scene.right_boundary) ||
-        !std::isfinite(scene.vehicle_radius) || scene.vehicle_radius <= 0.0) {
+        !std::isfinite(scene.vehicle_radius) || scene.vehicle_radius <= 0.0 ||
+        !std::isfinite(scene.min_obstacle_clearance) || scene.min_obstacle_clearance < 0.0) {
         return PathValidationFailure{std::nullopt,
-                                     "invalid road geometry or vehicle radius"};
+                                     "invalid road geometry, radius or clearance"};
     }
     std::vector<Polygon2d> obstacles;
     obstacles.reserve(scene.obstacles.size());
@@ -227,6 +241,11 @@ std::optional<PathValidationFailure> ValidatePath(
     std::optional<PathValidationFailure> failure;
     constexpr double kContactTolerance = 1e-9; // meters
     const double radius = scene.vehicle_radius + kContactTolerance;
+    // Sweep the vehicle disk along each chord between samples. Inflate it
+    // by the required clearance only for obstacles. Equality at a positive
+    // margin is valid, but physical contact at zero margin still fails.
+    const double obstacle_radius = std::max(
+            radius, scene.vehicle_radius + scene.min_obstacle_clearance - kContactTolerance);
     for (std::size_t i = 0; i + 1 < path.size(); ++i) {
         const auto &start = path[i];
         const auto &end = path[i + 1];
@@ -263,7 +282,7 @@ std::optional<PathValidationFailure> ValidatePath(
 
         for (std::size_t j = 0; j < obstacles.size(); ++j) {
             if (SweepTouches(
-                        segment, obstacles[j], radius, i, closest(j + 4))) {
+                        segment, obstacles[j], obstacle_radius, i, closest(j + 4))) {
                 record_failure("obstacle " + std::to_string(j + 1));
             }
         }

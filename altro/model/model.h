@@ -25,6 +25,16 @@ public:
 
     virtual inline B JacobianU(const State &state, const Control &u, const double step) const = 0;
 
+    // Models with shared intermediate calculations can linearize both blocks in one pass.
+    virtual void Jacobians(const State &state,
+                           const Control &u,
+                           const double step,
+                           A &fx,
+                           B &fu) const {
+        fx = JacobianX(state, u, step);
+        fu = JacobianU(state, u, step);
+    }
+
     virtual inline State ForwardCalculation(const State &state, const Control &u, const double step) const = 0;
 
     virtual inline void SetTimer(const double timer) = 0;

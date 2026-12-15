@@ -52,6 +52,17 @@ public:
                          Eigen::Ref<MatrixLUU> luu,
                          Eigen::Ref<MatrixLXU> lxu) const;
 
+    // Call after Evaluate at the same step and point. Each constraint
+    // Jacobian contributes to both the gradient and Gauss-Newton blocks.
+    void CalcAugLagConstraintDerivatives(const int step,
+                                         const State &x,
+                                         const Control &u,
+                                         Eigen::Ref<VecX> cx,
+                                         Eigen::Ref<VecU> cu,
+                                         Eigen::Ref<MatrixLXX> cxx,
+                                         Eigen::Ref<MatrixLUU> cuu,
+                                         Eigen::Ref<MatrixLXU> cxu) const;
+
     void CalcAugLagConstraintGradient(const int step,
                                       const State &x,
                                       const Control &u,

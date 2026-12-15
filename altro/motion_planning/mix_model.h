@@ -55,30 +55,7 @@ public:
                        const Control &u,
                        const double dt) const override {
         A fx;
-        fx.setIdentity();
-        // theta / v / a rows: exact derivatives of the closed-form updates.
-        // Note: integer literals like 1/6 evaluate to 0 in C++, so use floating-point constants.
-        fx(mTheta, mKappa) = x(mVel) * dt + 0.5 * x(mAcc) * sqr<double>(dt) +
-                             (1.0 / 6.0) * u(mJerk) * cube<double>(dt);
-        fx(mTheta, mVel) =
-                x(mKappa) * dt + 0.5 * u(mDotKappa) * sqr<double>(dt);
-        fx(mTheta, mAcc) = 0.5 * x(mKappa) * sqr<double>(dt) +
-                           (1.0 / 3.0) * u(mDotKappa) * cube<double>(dt);
-        fx(mVel, mAcc) = dt;
-
-        // x / y rows: derivatives of the same Gauss-Legendre position increment used in
-        // ForwardCalculation (they used to be the Euler approximation, which also missed the
-        // dependence on kappa, a and u through theta_{k+1} and v_{k+1}).
-        using P = PlanarPositionPartials;
-        const P p = PositionPartials(x, u, dt);
-        for (const int r : {mXPos, mYPos}) {
-            const std::array<double, 4> &g = r == mXPos ? p.dx : p.dy;
-            fx.row(r) =
-                    g[P::kTheta1] * fx.row(mTheta) + g[P::kVel1] * fx.row(mVel);
-            fx(r, r) += 1.0;
-            fx(r, mTheta) += g[P::kTheta0];
-            fx(r, mVel) += g[P::kVel0];
-        }
+        FillStateJacobian(x, u, dt, PositionPartials(x, u, dt), fx);
         return fx;
     }
 
@@ -86,26 +63,20 @@ public:
                        const Control &u,
                        const double dt) const override {
         B fu;
-        fu.setZero();
-        fu(mTheta, mJerk) =
-                ((1.0 / 6.0) * x(mKappa) + 0.125 * u(mDotKappa) * dt) *
-                cube<double>(dt);
-        // d(theta)/d(dkappa) = 1/2 v dt^2 + 1/3 a dt^3 + 1/8 j dt^4 (the a-term was missing)
-        fu(mTheta, mDotKappa) = (0.5 * x(mVel) + (1.0 / 3.0) * x(mAcc) * dt +
-                                 0.125 * u(mJerk) * sqr<double>(dt)) *
-                                sqr<double>(dt);
-        fu(mKappa, mDotKappa) = dt;
-        fu(mVel, mJerk) = 0.5 * sqr<double>(dt);
-        fu(mAcc, mJerk) = dt;
-
-        // x / y depend on u only through theta_{k+1} and v_{k+1}
-        using P = PlanarPositionPartials;
-        const P p = PositionPartials(x, u, dt);
-        fu.row(mXPos) = p.dx[P::kTheta1] * fu.row(mTheta) +
-                        p.dx[P::kVel1] * fu.row(mVel);
-        fu.row(mYPos) = p.dy[P::kTheta1] * fu.row(mTheta) +
-                        p.dy[P::kVel1] * fu.row(mVel);
+        FillControlJacobian(x, u, dt, PositionPartials(x, u, dt), fu);
         return fu;
+    }
+
+    void Jacobians(const State &x,
+                   const Control &u,
+                   const double dt,
+                   A &fx,
+                   B &fu) const override {
+        // The x and y rows of both Jacobians differentiate the same position
+        // integral. Evaluate its quadrature once for this (x, u, dt).
+        const auto partials = PositionPartials(x, u, dt);
+        FillStateJacobian(x, u, dt, partials, fx);
+        FillControlJacobian(x, u, dt, partials, fu);
     }
 
     inline State ForwardCalculation(const State &x,
@@ -148,6 +119,61 @@ private:
     static PlanarPositionPartials PositionPartials(const State &x,
                                                    const Control &u,
                                                    const double dt);
+
+    static void FillStateJacobian(const State &x,
+                                  const Control &u,
+                                  const double dt,
+                                  const PlanarPositionPartials &p,
+                                  A &fx) {
+        fx.setIdentity();
+        // theta / v / a rows: exact derivatives of the closed-form updates.
+        // Note: integer literals like 1/6 evaluate to 0 in C++, so use floating-point constants.
+        fx(mTheta, mKappa) = x(mVel) * dt + 0.5 * x(mAcc) * sqr<double>(dt) +
+                             (1.0 / 6.0) * u(mJerk) * cube<double>(dt);
+        fx(mTheta, mVel) =
+                x(mKappa) * dt + 0.5 * u(mDotKappa) * sqr<double>(dt);
+        fx(mTheta, mAcc) = 0.5 * x(mKappa) * sqr<double>(dt) +
+                           (1.0 / 3.0) * u(mDotKappa) * cube<double>(dt);
+        fx(mVel, mAcc) = dt;
+
+        // x / y rows: derivatives of the same Gauss-Legendre position increment used in
+        // ForwardCalculation (they used to be the Euler approximation, which also missed the
+        // dependence on kappa, a and u through theta_{k+1} and v_{k+1}).
+        using P = PlanarPositionPartials;
+        for (const int r : {mXPos, mYPos}) {
+            const std::array<double, 4> &g = r == mXPos ? p.dx : p.dy;
+            fx.row(r) =
+                    g[P::kTheta1] * fx.row(mTheta) + g[P::kVel1] * fx.row(mVel);
+            fx(r, r) += 1.0;
+            fx(r, mTheta) += g[P::kTheta0];
+            fx(r, mVel) += g[P::kVel0];
+        }
+    }
+
+    static void FillControlJacobian(const State &x,
+                                    const Control &u,
+                                    const double dt,
+                                    const PlanarPositionPartials &p,
+                                    B &fu) {
+        fu.setZero();
+        fu(mTheta, mJerk) =
+                ((1.0 / 6.0) * x(mKappa) + 0.125 * u(mDotKappa) * dt) *
+                cube<double>(dt);
+        // d(theta)/d(dkappa) = 1/2 v dt^2 + 1/3 a dt^3 + 1/8 j dt^4 (the a-term was missing)
+        fu(mTheta, mDotKappa) = (0.5 * x(mVel) + (1.0 / 3.0) * x(mAcc) * dt +
+                                 0.125 * u(mJerk) * sqr<double>(dt)) *
+                                sqr<double>(dt);
+        fu(mKappa, mDotKappa) = dt;
+        fu(mVel, mJerk) = 0.5 * sqr<double>(dt);
+        fu(mAcc, mJerk) = dt;
+
+        // x / y depend on u only through theta_{k+1} and v_{k+1}
+        using P = PlanarPositionPartials;
+        fu.row(mXPos) = p.dx[P::kTheta1] * fu.row(mTheta) +
+                        p.dx[P::kVel1] * fu.row(mVel);
+        fu.row(mYPos) = p.dy[P::kTheta1] * fu.row(mTheta) +
+                        p.dy[P::kVel1] * fu.row(mVel);
+    }
 
     spline sy;
     spline ts;

@@ -18,6 +18,7 @@
 #include <unordered_map>
 #include <string>
 #include <memory>
+#include <optional>
 #include <cmath>
 
 namespace {
@@ -45,7 +46,7 @@ struct Scene {
     vector<double> centerline_x, centerline_y, arc_length;
 };
 
-Scene BuildScene() {
+std::optional<Scene> BuildScene() {
     bool visualize = false;
     vector<double> centerline_x{
             458826.4544207164,  458828.53126436437, 458830.61546950776,
@@ -267,8 +268,12 @@ Scene BuildScene() {
     config.ref_y = std::move(ry);
     config.type_names = std::move(type_names);
 
-    scene.geometry = altro::BuildPathSceneGeometry(
+    auto geometry = altro::BuildPathSceneGeometry(
             *fcs, lane_width, half_veh_width, boundary_samples);
+    if (!geometry) {
+        return std::nullopt;
+    }
+    scene.geometry = std::move(*geometry);
     scene.fcs = std::move(fcs);
     scene.start = {
             Vec2d(config.ref_x.front(), config.ref_y.front()), kappa_, dkappa_};
@@ -355,7 +360,11 @@ int main(int argc, char **argv) {
         return 1;
     }
     // 1. Build scene data and constraint boundaries.
-    auto scene = BuildScene();
+    auto built_scene = BuildScene();
+    if (!built_scene) {
+        return 1;
+    }
+    auto &scene = *built_scene;
 
     // 2. Build the solver and initial trajectory.
     State x0;

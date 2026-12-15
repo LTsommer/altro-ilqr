@@ -21,9 +21,10 @@ struct PathSceneGeometry {
     std::vector<Vec2d> right_boundary;
     std::vector<std::vector<Vec2d>> obstacles;
     double vehicle_radius = 0.0;
+    double min_obstacle_clearance = 0.0; // edge to obstacle, in metres
 };
 
-PathSceneGeometry BuildPathSceneGeometry(
+std::optional<PathSceneGeometry> BuildPathSceneGeometry(
         const FrenetCoordinateSystem &fcs,
         double lane_half_width,
         double vehicle_radius,

@@ -141,6 +141,8 @@ public:
         solver_->CollectInitialCosts(enabled);
     }
 
+    const auto &AlStats() const { return solver_->Stats(); }
+
     bool ReferenceMatched() const { return check_.matched; }
 
     const CostUnionType &Costs() const {
@@ -531,11 +533,12 @@ private:
             v_prev = v;
 
             const std::vector<ActiveRow> rows = CollectActiveRows(x, u);
+            // The projection trajectory may have moved since the last iLQR pass.
+            // Linearize here once and reuse A and B across damping retries.
             dynamics.clear();
             for (int t = 0; t < steps_num_; ++t) {
-                dynamics.push_back(
-                        {model->JacobianX(x[t], u[t], step_sizes_[t]),
-                         model->JacobianU(x[t], u[t], step_sizes_[t])});
+                auto &stage = dynamics.emplace_back();
+                model->Jacobians(x[t], u[t], step_sizes_[t], stage.A, stage.B);
             }
             bool accepted = false;
             bool backend_solved = false;

@@ -91,22 +91,18 @@ private:
 
     void PrintSummary(double max_violation, std::uint64_t total_us) const;
 
-    bool ForwardProcess(const States &x_old,
-                        const Controls &u_old,
-                        double *new_cost,
+    bool ForwardProcess(double *new_cost,
                         double *dcost,
                         double *expected,
                         double *ratio,
                         ILQRSolverState<T, M, N> *ilqr_state);
 
-    double RollOut(const State &x0,
-                   const Controls &u,
-                   ILQRSolverState<T, M, N> *ilqr_state) const;
+    double RollOut(ILQRSolverState<T, M, N> *ilqr_state) const;
 
     // Cost (including AL terms) of a given trajectory, without changing it.
     double EvaluateTotalCost(const States &x, const Controls &u) const;
 
-    // Returns false if Quu could not be made invertible even at the maximum regularization.
+    // Retry until every regularized control Hessian is positive definite or a limit is reached.
     bool BackwardProcess(ILQRSolverState<T, M, N> *ilqr_state) const;
 
     void IncreaseRho(double &drho, double &rho) const;

@@ -4,6 +4,7 @@
 
 #include "augmented_ilqr/cost_calc.h"
 
+#include <cmath>
 #include <iostream>
 
 template<typename T, unsigned M, unsigned N>
@@ -98,38 +99,67 @@ void CostUnion<T, M, N>::CalcCostHessian(const int step,
 }
 
 template<typename T, unsigned M, unsigned N>
+void CostUnion<T, M, N>::CalcAugLagConstraintDerivatives(
+        const int step,
+        const State &x,
+        const Control &u,
+        Eigen::Ref<VecX> cx,
+        Eigen::Ref<VecU> cu,
+        Eigen::Ref<MatrixLXX> cxx,
+        Eigen::Ref<MatrixLUU> cuu,
+        Eigen::Ref<MatrixLXU> cxu) const {
+    cx.setZero();
+    cu.setZero();
+    cxx.setZero();
+    cuu.setZero();
+    cxu.setZero();
+    // For one constraint c with gradient g = [gx, gu], accumulate
+    // (lambda + mu * c) * g and the three blocks of mu * g * g'.
+    // Both updates use the same Jacobian at the current stage.
+    const auto accumulate = [&](const auto &constraint) {
+        // Refresh the cached Jacobian even when the penalty is inactive.
+        constraint->Gradient(step, x, u);
+        const VecX gx = constraint->GradientX();
+        const VecU gu = constraint->GradientU();
+        const double mu = constraint->ActivePenalty(step);
+        const double scale =
+                constraint->GetLambda(step) + mu * constraint->ConsVal();
+        // A zero penalty alone does not rule out a multiplier contribution.
+        // Preserve nonfinite derivatives rather than masking them with zero.
+        if (mu == 0.0 && scale == 0.0 && gx.allFinite() && gu.allFinite()) {
+            return;
+        }
+        // A satisfied hinge can retain a positive multiplier but have a
+        // zero Jacobian. Check both blocks exactly, without a tolerance.
+        if (std::isfinite(mu) && std::isfinite(scale) &&
+            (gx.array() == 0.0).all() && (gu.array() == 0.0).all()) {
+            return;
+        }
+        cx += gx * scale;
+        cu += gu * scale;
+        cxx += gx * mu * gx.transpose();
+        cuu += gu * mu * gu.transpose();
+        cxu += gx * mu * gu.transpose();
+    };
+    for (const auto &constraint : eqs_) {
+        accumulate(constraint);
+    }
+    for (const auto &constraint : ineqs_) {
+        accumulate(constraint);
+    }
+}
+
+template<typename T, unsigned M, unsigned N>
 void CostUnion<T, M, N>::CalcAugLagConstraintGradient(
         const int step,
         const State &x,
         const Control &u,
         Eigen::Ref<VecX> lx,
         Eigen::Ref<VecU> lu) const {
-    lx.setZero();
-    lu.setZero();
-    // AL-iLQR-tutorial 44-45
-    for (const auto &cons_ptr : eqs_) {
-        cons_ptr->Gradient(step, x, u);
-        VecX cur_cx = cons_ptr->GradientX();
-        VecU cur_cu = cons_ptr->GradientU();
-        // lambda + penalty * c(x)
-        double lag_cons_val =
-                cons_ptr->GetLambda(step) +
-                cons_ptr->ActivePenalty(step) * cons_ptr->ConsVal();
-        lx += cur_cx * lag_cons_val;
-        lu += cur_cu * lag_cons_val;
-    }
-
-    for (const auto &cons_ptr : ineqs_) {
-        cons_ptr->Gradient(step, x, u);
-        VecX cur_cx = cons_ptr->GradientX();
-        VecU cur_cu = cons_ptr->GradientU();
-        // lambda + penalty * c(x)
-        double lag_cons_val =
-                cons_ptr->GetLambda(step) +
-                cons_ptr->ActivePenalty(step) * cons_ptr->ConsVal();
-        lx += cur_cx * lag_cons_val;
-        lu += cur_cu * lag_cons_val;
-    }
+    MatrixLXX cxx;
+    MatrixLUU cuu;
+    MatrixLXU cxu;
+    CalcAugLagConstraintDerivatives(step, x, u, lx, lu, cxx, cuu, cxu);
 }
 
 template<typename T, unsigned M, unsigned N>
@@ -140,26 +170,9 @@ void CostUnion<T, M, N>::CalcAugLagConstraintHessian(
         Eigen::Ref<MatrixLXX> cxx,
         Eigen::Ref<MatrixLUU> cuu,
         Eigen::Ref<MatrixLXU> cxu) const {
-    cxx.setZero();
-    cuu.setZero();
-    cxu.setZero();
-    // Gauss-Newton term I_mu * mu * dc * dc^T for both equality and inequality constraints
-    // (inequalities were previously missing here).
-    auto add_gn_term = [&](auto &cons_ptr) {
-        cons_ptr->Gradient(step, x, u);
-        const double mu = cons_ptr->ActivePenalty(step);
-        VecX cur_cx = cons_ptr->GradientX();
-        VecU cur_cu = cons_ptr->GradientU();
-        cxx += cur_cx * mu * cur_cx.transpose();
-        cuu += cur_cu * mu * cur_cu.transpose();
-        cxu += cur_cx * mu * cur_cu.transpose();
-    };
-    for (const auto &cons_ptr : eqs_) {
-        add_gn_term(cons_ptr);
-    }
-    for (const auto &cons_ptr : ineqs_) {
-        add_gn_term(cons_ptr);
-    }
+    VecX cx;
+    VecU cu;
+    CalcAugLagConstraintDerivatives(step, x, u, cx, cu, cxx, cuu, cxu);
 }
 
 template<typename T, unsigned M, unsigned N>

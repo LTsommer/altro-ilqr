@@ -1420,10 +1420,7 @@ SpeedLimitBySConstraint::SpeedLimitBySConstraint(
         vector<double> v_lim_pts)
     : fcs_(fcs), s_pts_(std::move(s_pts)), v_lim_pts_(std::move(v_lim_pts)) {
     horizon_ = config.steps.size();
-    last_s_.assign(horizon_ + 1, 0.0);
-    has_s_.assign(horizon_ + 1, false);
-    last_p_.assign(horizon_ + 1, Vector2d::Zero());
-    last_proj_.assign(horizon_ + 1, Projection{});
+    last_projection_.resize(horizon_ + 1);
 }
 
 bool SpeedLimitBySConstraint::RawConstraints(
@@ -1440,12 +1437,11 @@ bool SpeedLimitBySConstraint::Evaluate(const int step,
                                        const Control &u,
                                        double &val) const {
     val = 0.0;
-    Projection p;
-    if (step > horizon_ or s_pts_.empty() or !Project(step, x, p)) {
+    const auto *projection = Project(step, x);
+    if (!projection) {
         return false;
     }
-    double slope = 0.0;
-    val = x(mVel) - InterpolatePiecewiseLinear(s_pts_, v_lim_pts_, p.s, &slope);
+    val = x(mVel) - projection->limit;
     return true;
 }
 
@@ -1456,14 +1452,20 @@ bool SpeedLimitBySConstraint::Gradient(const int step,
                                        Eigen::Ref<VecU> lu) const {
     lx.setZero();
     lu.setZero();
-    Projection p;
-    if (step > horizon_ or s_pts_.empty() or !Project(step, x, p)) {
+    const auto *projection = Project(step, x);
+    if (!projection) {
         return false;
     }
-    double slope = 0.0;
-    (void)InterpolatePiecewiseLinear(s_pts_, v_lim_pts_, p.s, &slope);
-    lx(mXPos) = -slope * p.ds_dx;
-    lx(mYPos) = -slope * p.ds_dy;
+    // For c = v - limit(s), the position gradient is -limit'(s) * grad(s).
+    // In the Frenet frame grad(s) points along the tangent, scaled by
+    // 1 / (1 - curvature * l) with the same denominator floor as Project.
+    const auto &frame = projection->frame;
+    const auto &tangent = frame.tangent;
+    const double l = -tangent.y * (projection->x - frame.point.x) +
+                     tangent.x * (projection->y - frame.point.y);
+    const double scale = 1.0 / std::max(0.1, 1.0 - frame.curvature * l);
+    lx(mXPos) = -projection->slope * (scale * tangent.x);
+    lx(mYPos) = -projection->slope * (scale * tangent.y);
     lx(mVel) = 1.0;
     return true;
 }
@@ -1480,51 +1482,53 @@ bool SpeedLimitBySConstraint::Hessian(const int step,
     return step <= horizon_;
 }
 
-bool SpeedLimitBySConstraint::Project(const int step,
-                                      const State &x,
-                                      Projection &p) const {
+SpeedLimitBySConstraint::CurveFrame SpeedLimitBySConstraint::FrameAt(
+        double s) const {
+    return {fcs_->GetRefCurvePoint(s),
+            fcs_->GetRefCurveUnitTangent(s),
+            fcs_->GetRefCurveCurvature(s)};
+}
+
+const SpeedLimitBySConstraint::Projection *SpeedLimitBySConstraint::Project(
+        int step, const State &x) const {
+    if (step < 0 || step > horizon_ || s_pts_.empty()) {
+        return nullptr;
+    }
     const double px = x(mXPos), py = x(mYPos);
-    // Evaluate and Gradient are usually called at the same position one after the other.
-    if (has_s_[step] and px == last_p_[step].x() and py == last_p_[step].y()) {
-        p = last_proj_[step];
-        return true;
+    auto &previous = last_projection_[step];
+    if (previous.valid && px == previous.x && py == previous.y) {
+        return &previous;
     }
-    double s = 0.0;
-    bool ok = false;
-    if (has_s_[step]) {
-        s = last_s_[step];
-        ok = true;
-        for (int k = 0; k < kNewtonSteps and ok; ++k) {
-            const Point2D r = fcs_->GetRefCurvePoint(s);
-            const Point2D tangent = fcs_->GetRefCurveUnitTangent(s);
-            const double dx = px - r.x, dy = py - r.y;
-            const double l = -tangent.y * dx + tangent.x * dy;
-            const double denom =
-                    std::max(0.1, 1.0 - fcs_->GetRefCurveCurvature(s) * l);
-            s += (tangent.x * dx + tangent.y * dy) / denom;
-            ok = std::fabs(s - last_s_[step]) < kMaxLocalShift and s >= 0.0 and
-                 s <= fcs_->GetSlength();
-        }
+
+    // A new position needs a new station. Only the first Newton step uses
+    // the cached frame, since its starting station is exactly previous.s.
+    double s = previous.s;
+    bool local = previous.valid;
+    for (int k = 0; k < kNewtonSteps && local; ++k) {
+        const auto frame = k == 0 ? previous.frame : FrameAt(s);
+        const auto &tangent = frame.tangent;
+        const double dx = px - frame.point.x, dy = py - frame.point.y;
+        const double l = -tangent.y * dx + tangent.x * dy;
+        const double denom = std::max(0.1, 1.0 - frame.curvature * l);
+        s += (tangent.x * dx + tangent.y * dy) / denom;
+        local = std::fabs(s - previous.s) < kMaxLocalShift && s >= 0.0 &&
+                s <= fcs_->GetSlength();
     }
-    if (!ok) {
+    if (!local) {
         Vec2d sl;
-        if (fcs_->CartCoord2FrenetCoord(Vec2d(px, py), sl) !=
-            TRANSFORM_SUCCESS) {
-            return false;
+        if (fcs_->CartCoord2FrenetCoord(Vec2d(px, py), sl) != TRANSFORM_SUCCESS) {
+            return nullptr;
         }
         s = sl.x();
     }
-    last_s_[step] = s;
-    has_s_[step] = true;
-    const Point2D r = fcs_->GetRefCurvePoint(s);
-    const Point2D tangent = fcs_->GetRefCurveUnitTangent(s);
-    const double l = -tangent.y * (px - r.x) + tangent.x * (py - r.y);
-    const double scale =
-            1.0 / std::max(0.1, 1.0 - fcs_->GetRefCurveCurvature(s) * l);
-    p.s = s;
-    p.ds_dx = scale * tangent.x;
-    p.ds_dy = scale * tangent.y;
-    last_p_[step] = Vector2d(px, py);
-    last_proj_[step] = p;
-    return true;
+    previous.valid = true;
+    previous.x = px;
+    previous.y = py;
+    previous.s = s;
+    // The last Newton update moved s. Store the frame and speed limit at
+    // the final station so Gradient and the next trial share the same seed.
+    previous.frame = FrameAt(s);
+    previous.limit = InterpolatePiecewiseLinear(s_pts_, v_lim_pts_, s,
+                                                &previous.slope);
+    return &previous;
 }

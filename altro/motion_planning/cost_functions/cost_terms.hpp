@@ -223,13 +223,17 @@ private:
         double dy = 0.0;
         bool valid = false;
         std::size_t segment = 0;
+        // position tracks the latest interpolation. search_position only moves
+        // when we compare the candidate segment against the rest of the road.
+        Vec2d search_position;
+        double reuse_radius_squared = 0.0;
     };
     // Extrema of the original vertices, including both ends of each block.
     struct BlockBounds {
         double min_x, max_x, min_y, max_y;
     };
     static constexpr std::size_t kBlockSize = 8;
-    std::size_t NearestSegment(const Vec2d &position, std::size_t hint) const;
+    std::size_t NearestSegment(const Vec2d &position, Match &match) const;
     bool MatchReference(const Vec2d &position, Match &match) const;
     bool Linearize(int step, const State &x, double &error, Eigen::Vector3d &jacobian) const;
     std::vector<altro::LineSegment2d> segments_;
@@ -283,6 +287,11 @@ public:
                 frame.origin += (config.goal_s - config.s.at(t)) * frame.axis;
             } else {
                 frame.axis << -std::sin(yaw), std::cos(yaw);
+                if (Axis == RoadAxis::Lateral && config.use_corridor &&
+                    !config.bound_target_l.empty()) {
+                    frame.origin += InterpolatePiecewiseLinear(config.bound_s, config.bound_target_l,
+                                                               config.s.at(t)) * frame.axis;
+                }
                 if (Axis == RoadAxis::TerminalLateral && config.use_corridor) {
                     frame.origin += config.terminal_l * frame.axis;
                 }

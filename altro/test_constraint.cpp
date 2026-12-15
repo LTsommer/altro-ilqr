@@ -3,6 +3,7 @@
 //
 #include <iostream>
 #include "model/smooth_kappa_model.h"
+#include "motion_planning/cost_functions/cost_terms.hpp"
 #include "model/heading.h"
 #include "ilqr_system_declaration.hpp"
 #include "cost_function/cost_function.hpp"
@@ -109,6 +110,42 @@ bool CheckSafetyBoundaryContract() {
     return true;
 }
 
+bool CheckControlHessian() {
+    // With one step and no terminal term, Quu is exactly diag(jerk, rate).
+    // A negative weight beyond rho_max must never reach the line search,
+    // even if the gradient only excites the positive direction.
+    const auto searches = [](double jerk, double rate) {
+        CostTermConfig config{};
+        config.steps = {0.2};
+        config.weights[WeightJerk] = jerk;
+        config.weights[WeightDotKappa] = rate;
+        auto problem = std::make_unique<OCPInterface<double, 6, 2>>();
+        problem->SetConfig(config);
+        problem->SetModel(std::make_unique<MixModel>());
+        problem->SetCostUnion(std::make_unique<CostUnion<double, 6, 2>>(config));
+        problem->AddCostFunc<LinearJerkCostFunc>();
+        problem->AddCostFunc<DotCurveCostFunc>();
+        ALILQRSolver<double, 6, 2> solver(std::move(problem), config.steps);
+        solver.SetPrintSummary(false);
+        MixModel::States x;
+        MixModel::Controls u;
+        solver.Solve(MixModel::State::Zero(), {MixModel::Control(1.0, 0.0)}, x, u);
+        return solver.Stats().searches;
+    };
+    // The first case has a negative determinant. The second has two
+    // negative eigenvalues and would pass a determinant-only check.
+    constexpr double negative = -1e10;
+    if (searches(1.0, negative) != 0 || searches(negative, negative) != 0) {
+        std::cerr << "Line search received a non-positive-definite control Hessian\n";
+        return false;
+    }
+    if (searches(1.0, 1.0) == 0 || searches(1.0, -1.0) == 0) {
+        std::cerr << "Expected a descent step after regularization\n";
+        return false;
+    }
+    return true;
+}
+
 bool CheckProjectionStatus() {
     using Status = altro::ProjectionStatus;
     using Solver = ALTROSolver<double, 5, 1>;
@@ -204,7 +241,8 @@ int main(int argc, char **argv) {
         }
         return EXIT_SUCCESS;
     }
-    if (!CheckSafetyBoundaryContract() || !CheckCostUnionAccessor()) {
+    if (!CheckSafetyBoundaryContract() || !CheckCostUnionAccessor() ||
+        !CheckControlHessian()) {
         return EXIT_FAILURE;
     }
     test_calculus();

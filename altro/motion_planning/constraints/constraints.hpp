@@ -804,26 +804,31 @@ public:
                  Eigen::Ref<MatrixLXU> lxu) const override;
 
 private:
-    struct Projection {
-        double s = 0.0;
-        double ds_dx = 0.0;
-        double ds_dy = 0.0;
+    // The previous projection is the next Newton seed. Keep the curve
+    // frame at exactly that station, never reuse it at a different s.
+    struct CurveFrame {
+        Point2D point;
+        Point2D tangent;
+        double curvature;
     };
 
-    // Local projection and approximate position sensitivity, warm-started
-    // from the previous s at this step.
-    bool Project(const int step, const State &x, Projection &p) const;
+    struct Projection {
+        bool valid = false;
+        double x = 0.0;
+        double y = 0.0;
+        double s = 0.0;
+        CurveFrame frame{};
+        double limit = 0.0;
+        double slope = 0.0;
+    };
 
-    // v_lim(s) and its slope dv_lim/ds.
+    CurveFrame FrameAt(double s) const;
+    const Projection *Project(int step, const State &x) const;
+
     const FrenetCoordinateSystem *fcs_;
     vector<double> s_pts_;
     vector<double> v_lim_pts_;
-    // warm start of the projection, per step
-    mutable std::vector<double> last_s_;
-    mutable std::vector<bool> has_s_;
-    // position of last_proj_
-    mutable std::vector<Vector2d, Eigen::aligned_allocator<Vector2d>> last_p_;
-    mutable std::vector<Projection> last_proj_;
+    mutable std::vector<Projection> last_projection_;
 };
 
 #endif //ALILQR_CONSTRAINTS_HPP

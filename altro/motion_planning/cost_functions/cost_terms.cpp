@@ -383,7 +383,14 @@ bool HeadingCostFunc::Linearize(int step, const State &x, double &error,
     return true;
 }
 
-std::size_t HeadingCostFunc::NearestSegment(const Vec2d &position, size_t hint) const {
+std::size_t HeadingCostFunc::NearestSegment(const Vec2d &position,
+                                           Match &match) const {
+    const size_t hint = match.segment;
+    if (match.valid &&
+        position.DistanceSquareTo(match.search_position) < match.reuse_radius_squared) {
+        return hint;
+    }
+    double other_sq = std::numeric_limits<double>::infinity();
     // The previous segment only seeds an upper bound for the NEW position.
     // A distant branch of a hairpin may still win. Keep near-ties inside the
     // search despite rounding in the projection, cross product and square root.
@@ -395,8 +402,12 @@ std::size_t HeadingCostFunc::NearestSegment(const Vec2d &position, size_t hint) 
     ++segment_checks_;
     for (size_t b = 0; b < bounds_.size(); ++b) {
         const auto &box = bounds_[b];
-        if (box.min_x - position.x() > radius || position.x() - box.max_x > radius ||
-            box.min_y - position.y() > radius || position.y() - box.max_y > radius) {
+        const double gap = std::max(
+                std::max(box.min_x - position.x(), position.x() - box.max_x),
+                std::max(box.min_y - position.y(), position.y() - box.max_y));
+        if (gap > radius) {
+            // The box distance bounds every skipped alternative from below.
+            other_sq = std::min(other_sq, gap * gap);
             continue;
         }
         const size_t first = b * kBlockSize;
@@ -409,24 +420,35 @@ std::size_t HeadingCostFunc::NearestSegment(const Vec2d &position, size_t hint) 
             const double d = segments_[k].DistanceSquareTo(position);
             // Retain the first segment in reference order on exact ties.
             if (d < distance || (d == distance && k < best)) {
+                other_sq = std::min(other_sq, distance);
                 best = k;
                 distance = d;
                 radius = std::sqrt(d) + padding;
+            } else {
+                other_sq = std::min(other_sq, d);
             }
         }
     }
+    // Moving by d can increase the best distance by d and decrease a rival's
+    // by d. The same segment wins while 2*d stays below the distance gap.
+    // Keep the full-search origin fixed so small moves cannot accumulate
+    // past that bound. A tie gives zero reuse radius.
+    const double reuse =
+            std::max(0.0, 0.5 * (std::sqrt(other_sq) - radius) - padding);
+    match.search_position = position;
+    match.reuse_radius_squared = reuse * reuse;
     return best;
 }
 
 bool HeadingCostFunc::MatchReference(const Vec2d &position, Match &match) const {
-    // A line-search trial must not reuse a nearby but different position.
+    // Reuse the interpolated heading only for identical positions.
     if (match.valid && match.position.x() == position.x() &&
         match.position.y() == position.y()) {
         ++hits_;
         return true;
     }
     ++searches_;
-    const size_t i = NearestSegment(position, match.segment);
+    const size_t i = NearestSegment(position, match);
     if (i + 1 >= headings_.size()) {
         match.valid = false;
         return false;
@@ -438,8 +460,12 @@ bool HeadingCostFunc::MatchReference(const Vec2d &position, Match &match) const 
     const double alpha = segment.ProjectOntoUnit(position) / arc;
     const double turn = AngleDifference(headings_[i + 1], headings_[i]);
     const double slope = -turn / arc;
-    match = {position, headings_[i] + alpha * turn,
-             slope * tangent.x(), slope * tangent.y(), true, i};
+    match.position = position;
+    match.heading = headings_[i] + alpha * turn;
+    match.dx = slope * tangent.x();
+    match.dy = slope * tangent.y();
+    match.valid = true;
+    match.segment = i;
     return true;
 }
 

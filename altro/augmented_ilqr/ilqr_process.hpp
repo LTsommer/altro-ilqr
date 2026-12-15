@@ -31,6 +31,8 @@ struct ILQRSolverState {
     explicit ILQRSolverState(int steps_num)
         : x_seq_(steps_num + 1, State::Zero()),
           u_seq_(steps_num, Control::Zero()),
+          trial_x_seq_(steps_num + 1),
+          trial_u_seq_(steps_num),
           fx_(steps_num, MatrixLXX::Zero()),
           fu_(steps_num, MatrixLXU::Zero()),
           lx_(steps_num, VecX::Zero()),
@@ -49,11 +51,15 @@ struct ILQRSolverState {
           K_(steps_num, MatrixLUX::Zero()) {}
 
     const States &x_seq() const { return x_seq_; }
-    const Controls u_seq() const { return u_seq_; }
+    const Controls &u_seq() const { return u_seq_; }
 
     State x0_;       // initial state
     States x_seq_;   // current working state sequence
     Controls u_seq_; // current working control sequence
+    // Scratch trajectories belong to this solve. A rejected step never
+    // overwrites the nominal trajectory used by the feedback law.
+    States trial_x_seq_;
+    Controls trial_u_seq_;
     double cost_;    // current working cost value
 
     // M = dims(state), N = dims(control)
