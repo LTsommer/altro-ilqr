@@ -52,7 +52,7 @@ def run_example(executable, output_dir, method):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("build_dir", type=Path, help="CMake Release build containing alilqr and mp")
+    parser.add_argument("build_dir", type=Path, help="Executable directory containing alilqr and mp (e.g. build/release/bin)")
     parser.add_argument("--runs", type=int, default=31, help="timed runs per example and method (default: 31)")
     args = parser.parse_args()
     if args.runs < 1:
